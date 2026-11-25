@@ -709,7 +709,7 @@ def _persistent_topk_segmerge(
 # merge_exhaust_sort4 makes the vector core fault (507035) on this stack.
 # ---------------------------------------------------------------------------
 
-_PSEGMERGE_GRID = 40
+_PSEGMERGE_GRID = 80
 _PSEGMERGE_FANOUT = 4
 _PSEGMERGE_PROP_BUDGET = 32768  # max rows * segments kept in the proposal buffer
 # k values the FULL-segment `segmerge_persistent` route can serve.  Both device

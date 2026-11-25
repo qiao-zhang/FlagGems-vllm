@@ -79,3 +79,27 @@ def top_k_per_row_decode(
     _prefill_impl(
         logits, row_starts, row_ends, indices, num_rows, stride0, stride1, top_k
     )
+
+
+def top_k_per_row_with_ranges(
+    logits, row_starts, row_ends, indices, num_rows, stride0, stride1, top_k
+):
+    """Top-K per row with caller-supplied ranges: row i selects from
+    ``[row_starts[i], row_ends[i])``.
+
+    Same pipeline as ``top_k_per_row_decode`` minus the ranges kernel, for
+    callers that already own per-row ranges (QSA decode passes its
+    ``visible_blocks`` as the row ends, so every row starts at 0).
+    """
+    logger.debug("GEMS_ASCEND TOP_K_PER_ROW_WITH_RANGES")
+    if not _TLE_IMPORT_OK:
+        raise NotImplementedError(
+            "ascend top_k_per_row_with_ranges requires TLE custom ops "
+            "(triton.experimental.tle)"
+        )
+    _prefill_impl(
+        logits, row_starts, row_ends, indices, num_rows, stride0, stride1, top_k
+    )
+
+
+__all__ = ["top_k_per_row_decode", "top_k_per_row_with_ranges"]
