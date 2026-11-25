@@ -22,11 +22,16 @@ QuantLightningIndexer semantics,
 ``score[c] = sum_h relu(qs_h * ks_c * (q_h . k_c)) / sqrt(head_dim)``.
 
 Ascend specifics: scoring uses a page-tiled, persistent cube kernel
-(``tl.dot`` on the AIC side): the physical page is a scalar per work item
+(``tl.dot`` on the AIC side): the physical page is a scalar per page body
 so the K tile load is affine (the prerequisite for cube lowering on this
-backend), and a small grid (~cube core count) loops over (row, tile) work
-items, amortizing the per-tile cube/vector sync.  Shapes that cannot use
-the dot path (heads > 16 or non-pow2 head_dim) raise NotImplementedError.
+backend).  A work item is a whole row — ``q``/``visible``/``request`` load
+once, then the page loop walks only the pages inside ``visible`` — and
+``BLOCK_N`` covers a full page, so a page costs one dot instead of one per
+128-column tile (measured ~1.9x on 910B at the production shape).  Rows
+whose visible columns all fit ``block_topk`` skip scoring entirely, and
+``columns <= block_topk`` skips the whole pipeline (the answer is [0,
+visible) + -1 without any score).  Shapes that cannot use the dot path
+(heads > 16 or non-pow2 head_dim) raise NotImplementedError.
 Top-k dispatches between two TLE-custom-op backends when the flagtree
 build provides them (e.g. flagtree 0.7.1a1 + bishengir 1.2.0 via PATH):
 ``top_k_per_row_decode`` up to 64 rows (its segsort fast route's limit),
@@ -69,9 +74,10 @@ logger = logging.getLogger(__name__)
 _ASCEND_QSA_DTYPES = (torch.bfloat16, torch.int8)
 _INT8_SCALE_DTYPES = (torch.float16, torch.float32)
 
-_SCORE_BLOCK_N = 128
+_SCORE_MAX_BLOCK_N = 256
 _SCORE_NUM_WARPS = 4
 _SCORE_PAD_HEADS = 16  # tl.dot minimum M
+_FILL_BLOCK = 1024
 
 _TOPK_WS_CACHE: dict = {}
 
@@ -156,7 +162,9 @@ def _select_topk(
         _TLE_TOPK_ENABLED
         and os.environ.get(_TLE_TOPK_ENV, "auto").lower() != "persistent"
         and decode_query_len == 1
-        and rows < _TLE_TOPK_MAX_ROWS
+        # inclusive: the segsort route covers rows <= 64 and still beats
+        # persistent_topk there (measured 74us vs 110us at 64 rows)
+        and rows <= _TLE_TOPK_MAX_ROWS
         and columns not in _TLE_TOPK_BAD_VOCAB
         and _tle_topk_safe(columns)
     ):
@@ -193,7 +201,29 @@ def _select_topk(
 
 
 @triton.jit
-def _qsa_mqa_paged_score_dot_kernel(
+def _fill_visible_indices(
+    visible_blocks_ptr,
+    out_ptr,
+    TOPK: tl.constexpr,
+    BLOCK: tl.constexpr,
+) -> None:
+    """Write the full-selection top-k: ``0..visible-1`` then ``-1`` padding.
+
+    Used when ``columns <= block_topk``: every visible column is selected, so
+    the output does not depend on the scores at all.
+    """
+    row = tl.program_id(0)
+    n = tl.load(visible_blocks_ptr + row)
+    lane = tl.arange(0, BLOCK)
+    out_row = out_ptr + row * TOPK
+    for c in tl.static_range(0, (TOPK + BLOCK - 1) // BLOCK):
+        pos = c * BLOCK + lane
+        tl.store(out_row + pos, pos, mask=pos < n)
+        tl.store(out_row + pos, -1, mask=(pos >= n) & (pos < TOPK))
+
+
+@triton.jit
+def _qsa_mqa_paged_score_page_kernel(
     q_ptr,
     k_cache_ptr,
     q_scale_ptr,
@@ -212,6 +242,7 @@ def _qsa_mqa_paged_score_dot_kernel(
     num_rows,
     num_pages,
     decode_query_len,
+    block_topk,
     score_divisor,
     PAGE_SIZE: tl.constexpr,
     TILES_PER_PAGE: tl.constexpr,
@@ -221,41 +252,45 @@ def _qsa_mqa_paged_score_dot_kernel(
     BLOCK_N: tl.constexpr,
     BLOCK_D: tl.constexpr,
     WITH_SCALE: tl.constexpr,
-    NUM_TILES: tl.constexpr,
 ) -> None:
-    """Cube score kernel, persistent: a small grid (~cube core count)
-    loops over (row, tile) work items.  Page-tiled so the physical page is
-    a scalar per work item and the K tile load is affine — the prerequisite
-    for tl.dot to lower to the cube unit on this backend (a per-lane gather
-    scalarizes it, per the fused_moe playbook).  K is read (BLOCK_N,
-    HEAD_DIM) contiguous and transposed via tl.trans (folded into mmadL1).
+    """Cube score kernel, two-level persistent loop (row outer, page inner).
+
+    A work item is a whole row: ``q``/``visible``/``request`` are loaded once
+    per row, then a page loop walks only the pages that fall inside
+    ``visible`` (``cdiv(visible, PAGE_SIZE)``), so the rows' invisible pages
+    cost nothing at all instead of one load+branch each.  The physical page
+    is still a scalar inside the page body, so the K tile load stays affine —
+    the prerequisite for ``tl.dot`` to lower to the cube unit (a per-lane
+    gather scalarizes it).  ``BLOCK_N`` is sized to cover a whole page
+    (page_size <= BLOCK_N), so each page is one dot and the per-page
+    cube/vector sync is paid once per page instead of once per 128-column
+    tile: with page_size=192 and 4 indexer heads, that alone is ~1.7x on
+    910B (a 128-column tile leaves half of every second tile masked).
+
+    Row-level parallelism is ``grid[0] = min(rows, cores)``; when the batch
+    is smaller than the cube core count the page loop is additionally split
+    across ``grid[1] = cores // grid[0]`` programs, so a 1-row decode still
+    uses the whole device.
+
     The 4 indexer heads are zero-padded to PAD_HEADS (tl.dot minimum M);
     padded heads contribute zero score.  int8 (WITH_SCALE) dots natively to
     int32 — exact — then applies the dequant scales in fp32.
-
-    The persistent structure is what pays: the dot path's per-tile
-    cube/vector sync and launch overheads amortize across the work loop
-    (measured ~4-8x vs the per-tile-program form at decode shapes).
     """
     heads = tl.arange(0, PAD_HEADS)
     dims = tl.arange(0, BLOCK_D)
-    for work in range(tl.program_id(0), num_rows * NUM_TILES, tl.num_programs(0)):
-        row = work // NUM_TILES
-        tile = work % NUM_TILES
-        page = tile // TILES_PER_PAGE
-        offs = (tile % TILES_PER_PAGE) * BLOCK_N + tl.arange(0, BLOCK_N)
-        cols = page * PAGE_SIZE + offs
+    offs = tl.arange(0, BLOCK_N)
+    page_stride = tl.num_programs(1)
+    lane_page = tl.program_id(1)
+    for row in range(tl.program_id(0), num_rows, tl.num_programs(0)):
         visible = tl.load(visible_blocks_ptr + row)
-        if page * PAGE_SIZE < visible:
+        # Rows whose visible columns all fit in block_topk are selected
+        # wholesale by the top-k (both backends special-case them without
+        # reading logits), so their scores are dead work — skip them.  The
+        # logits row then keeps stale values, which is fine because every
+        # consumer here is length-aware; a full-row-scanning top-k would
+        # need -inf padding instead (see the module docstring).
+        if visible > block_topk:
             request = row // decode_query_len
-            physical_page = tl.load(page_table_ptr + request * stride_table_req + page)
-            live = (
-                (cols < columns)
-                & (cols < visible)
-                & (offs < PAGE_SIZE)
-                & (physical_page >= 0)
-                & (physical_page < num_pages)
-            )
             qt = tl.load(
                 q_ptr
                 + row * stride_q_row
@@ -264,41 +299,63 @@ def _qsa_mqa_paged_score_dot_kernel(
                 mask=heads[:, None] < NUM_HEADS,
                 other=0.0,
             )
-            safe_page = tl.maximum(physical_page, 0).to(tl.int64)
-            keys = tl.load(
-                k_cache_ptr
-                + safe_page * stride_cache_block
-                + offs[:, None] * stride_cache_token
-                + dims[None, :],
-                mask=offs[:, None] < PAGE_SIZE,
-                other=0.0,
-            )
             if WITH_SCALE:
                 qs = tl.load(
                     q_scale_ptr + row * NUM_HEADS + heads,
                     mask=heads < NUM_HEADS,
                     other=0.0,
                 ).to(tl.float32)
-                ks = tl.load(
-                    k_scale_ptr + safe_page * stride_kscale_block + offs,
-                    mask=offs < PAGE_SIZE,
-                    other=0.0,
-                ).to(tl.float32)
-                prod = (
-                    tl.dot(qt, tl.trans(keys), out_dtype=tl.int32).to(tl.float32)
-                    * qs[:, None]
-                    * ks[None, :]
+            # Only the pages that hold visible columns: the tail beyond
+            # ``visible`` is handled by the per-column ``live`` mask.
+            num_tiles = tl.cdiv(visible, PAGE_SIZE) * TILES_PER_PAGE
+            for tile in range(lane_page, num_tiles, page_stride):
+                page = tile // TILES_PER_PAGE
+                offs_p = (tile % TILES_PER_PAGE) * BLOCK_N + offs
+                cols = page * PAGE_SIZE + offs_p
+                physical_page = tl.load(
+                    page_table_ptr + request * stride_table_req + page
                 )
-            else:
-                prod = tl.dot(qt, tl.trans(keys), out_dtype=tl.float32)
-            # Padded q rows are exactly zero -> their dot rows are zero and
-            # relu keeps them zero; no head mask needed on the output.
-            score = tl.sum(tl.maximum(prod, 0.0), axis=0)
-            tl.store(
-                logits_ptr + row * stride_logits_row + cols,
-                score / score_divisor,
-                mask=live,
-            )
+                live = (
+                    (cols < columns)
+                    & (cols < visible)
+                    & (offs_p < PAGE_SIZE)
+                    & (physical_page >= 0)
+                    & (physical_page < num_pages)
+                )
+                # Clamp both bounds: a hostile page_table entry must not read
+                # outside the cache.  Out-of-range pages are masked by ``live``.
+                safe_page = tl.minimum(
+                    tl.maximum(physical_page, 0), num_pages - 1
+                ).to(tl.int64)
+                keys = tl.load(
+                    k_cache_ptr
+                    + safe_page * stride_cache_block
+                    + offs_p[:, None] * stride_cache_token
+                    + dims[None, :],
+                    mask=offs_p[:, None] < PAGE_SIZE,
+                    other=0.0,
+                )
+                if WITH_SCALE:
+                    ks = tl.load(
+                        k_scale_ptr + safe_page * stride_kscale_block + offs_p,
+                        mask=offs_p < PAGE_SIZE,
+                        other=0.0,
+                    ).to(tl.float32)
+                    prod = (
+                        tl.dot(qt, tl.trans(keys), out_dtype=tl.int32).to(tl.float32)
+                        * qs[:, None]
+                        * ks[None, :]
+                    )
+                else:
+                    prod = tl.dot(qt, tl.trans(keys), out_dtype=tl.float32)
+                # Padded q rows are exactly zero -> their dot rows are zero and
+                # relu keeps them zero; no head mask needed on the output.
+                score = tl.sum(tl.maximum(prod, 0.0), axis=0)
+                tl.store(
+                    logits_ptr + row * stride_logits_row + cols,
+                    score / score_divisor,
+                    mask=live,
+                )
 
 
 def qsa_select_paged_decode(
@@ -405,7 +462,6 @@ def qsa_select_paged_decode(
         return
 
     columns = page_table.shape[1] * k_cache.shape[1]
-    logits = _get_logits(rows, columns, q.device)
     head_dim = q.shape[2]
     block_d = max(16, triton.next_power_of_2(head_dim))
     # The dot path needs exact-pow2 head_dim (no K-dim masking in the dot)
@@ -416,13 +472,32 @@ def qsa_select_paged_decode(
             f"head_dim={head_dim}; the Ascend score kernel supports "
             f"heads<=16 and pow2 head_dim"
         )
-
     with torch_device_fn.device(q.device):
-        tiles_per_page = triton.cdiv(k_cache.shape[1], _SCORE_BLOCK_N)
-        tiles = page_table.shape[1] * tiles_per_page
-        # persistent grid: ~cube core count, capped by total work items
-        grid = (min(_score_programs(q.device.index), rows * tiles),)
-        _qsa_mqa_paged_score_dot_kernel[grid](
+        if columns <= block_topk:
+            # Every visible column is selected: the answer is [0, visible) plus
+            # -1 padding, independent of the scores.  Skip logits, scoring and
+            # top-k entirely (short-context decode; the mixed case is handled
+            # per row inside the score kernel).
+            _fill_visible_indices[(rows,)](
+                visible_blocks,
+                block_indices,
+                TOPK=block_topk,
+                BLOCK=_FILL_BLOCK,
+            )
+            return
+        logits = _get_logits(rows, columns, q.device)
+        # One dot per page when a page fits a single BLOCK_N (page_size 192 ->
+        # BLOCK_N 256); wider pages keep the tile loop inside the page body.
+        block_n = min(
+            _SCORE_MAX_BLOCK_N,
+            max(128, triton.next_power_of_2(k_cache.shape[1])),
+        )
+        tiles_per_page = triton.cdiv(k_cache.shape[1], block_n)
+        cores = _score_programs(q.device.index)
+        grid0 = min(rows, cores)
+        grid1 = max(1, cores // grid0)
+        grid = (grid0, grid1)
+        _qsa_mqa_paged_score_page_kernel[grid](
             q,
             k_cache,
             q_scale if is_int8 else q,
@@ -441,16 +516,16 @@ def qsa_select_paged_decode(
             rows,
             k_cache.shape[0],
             decode_query_len,
+            block_topk,
             float(head_dim**0.5),
             PAGE_SIZE=k_cache.shape[1],
             TILES_PER_PAGE=tiles_per_page,
             NUM_HEADS=q.shape[1],
             HEAD_DIM=head_dim,
             PAD_HEADS=_SCORE_PAD_HEADS,
-            BLOCK_N=_SCORE_BLOCK_N,
+            BLOCK_N=block_n,
             BLOCK_D=block_d,
             WITH_SCALE=is_int8,
-            NUM_TILES=tiles,
             num_warps=_SCORE_NUM_WARPS,
         )
         _select_topk(

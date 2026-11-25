@@ -779,7 +779,13 @@ def _psegmerge_seg_sort(
         seg = t % nsegs
         raw_len = tl.load(lengths_ptr + row)
         n_eff = tl.where(next_n > 1, raw_len - next_n + (row % next_n) + 1, raw_len)
-        if n_eff > TOPK:
+        # A segment that starts at or past n_eff holds no real column: sorting
+        # it only produces -inf proposals that can never win (the row is wide,
+        # so the union of the segments before it already holds > TOPK real
+        # values).  Publish an empty slot (nv=0) instead — the merge levels
+        # already handle empty ways.  At columns=16896 with visible in
+        # [8192, 16896] this skips ~28% of the segment sorts.
+        if n_eff > TOPK and seg * SEG < n_eff:
             seg_off = seg * SEG
             offs = seg_off + tl.arange(0, SEG)
             valid = offs < n_eff

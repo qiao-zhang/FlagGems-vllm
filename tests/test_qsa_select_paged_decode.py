@@ -483,6 +483,43 @@ def test_qsa_select_paged_decode_underfilled_rows():
 
 
 @pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_all_columns_selected():
+    # columns (16 pages * 16) = 256 <= block_topk 512: every visible column is
+    # selected, so the operator takes the score/top-k-free path and must still
+    # produce [0, visible) + -1 padding.
+    args = list(
+        make_inputs(
+            4,
+            1,
+            4,
+            16,
+            2048,
+            4,
+            torch.bfloat16,
+            seed=23,
+            min_visible=1,
+            max_visible=16 * PAGE_SIZE,
+        )
+    )
+    assert args[2].shape[1] * args[1].shape[1] <= 512
+    args[-1] = torch.empty_like(args[-1])  # uninitialized, like vllm
+    qsa_select_paged_decode(*args)
+
+    block_indices, visible_blocks = args[-1], args[3]
+    for r in range(block_indices.shape[0]):
+        v = int(visible_blocks[r].item())
+        row = block_indices[r]
+        sel = row[row >= 0]
+        assert sel.numel() == v, f"row {r}: {sel.numel()} != visible {v}"
+        expected = torch.arange(v, device=device, dtype=torch.int64)
+        utils.gems_assert_equal(
+            utils.to_reference(torch.sort(sel.long()).values),
+            utils.to_reference(expected),
+        )
+        assert int(row[v:].min().item()) == -1, f"row {r}: padding != -1"
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
 def test_qsa_select_paged_decode_mixed_fill_rows():
     args = list(make_inputs(16, 1, 4, 128, 2048, 4, torch.bfloat16, seed=11))
     visible_blocks = args[3].clone()
