@@ -27,8 +27,9 @@ so the K tile load is affine (the prerequisite for cube lowering on this
 backend), and a small grid (~cube core count) loops over (row, tile) work
 items, amortizing the per-tile cube/vector sync.  Shapes that cannot use
 the dot path (heads > 16 or non-pow2 head_dim) raise NotImplementedError.
-Top-k dispatches between two TLE-custom-op backends when the flagtree
+Top-k dispatches between three TLE-custom-op backends when the flagtree
 build provides them (e.g. flagtree 0.7.1a1 + bishengir 1.2.0 via PATH):
+the PR #6354 sort-based ``topk`` at rows <= 8 (lightest at tiny batches),
 ``top_k_per_row_decode`` up to 64 rows (its segsort fast route's limit),
 the Ascend ``persistent_topk`` beyond — at 65-255 rows the TLE decode
 falls into its slower sampled pipeline, and from 256 rows persistent wins
@@ -61,6 +62,14 @@ try:
 except Exception:  # pragma: no cover - depends on the installed FlagTree
     _TLE_IMPORT_OK = False
     _tle_top_k_per_row_decode = None
+
+try:
+    from flaggems_vllm.runtime.backend._ascend.ops.topk import topk as _pr_topk
+
+    _PR_TOPK_OK = True
+except Exception:  # pragma: no cover - the PR topk may not be present
+    _pr_topk = None
+    _PR_TOPK_OK = False
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +152,18 @@ def _tle_topk_safe(columns: int) -> bool:
     return not (columns % _TLE_TOPK_SEG == 0 and columns // _TLE_TOPK_SEG >= 4)
 
 
+@triton.jit
+def _pr_topk_fixup_kernel(vals, idx, out, numel, BLOCK: tl.constexpr):
+    # PR topk selects -inf columns when a row is underfilled; our contract
+    # pads those slots with -1 instead
+    pid = tl.program_id(0)
+    offs = pid * BLOCK + tl.arange(0, BLOCK)
+    m = offs < numel
+    v = tl.load(vals + offs, mask=m)
+    i = tl.load(idx + offs, mask=m)
+    tl.store(out + offs, tl.where(v == -float("inf"), -1, i), mask=m)
+
+
 def _select_topk(
     logits,
     visible_blocks,
@@ -152,9 +173,18 @@ def _select_topk(
     block_topk,
     decode_query_len,
 ) -> None:
+    mode = os.environ.get(_TLE_TOPK_ENV, "auto").lower()
+    if (mode == "pr" or (mode == "auto" and rows <= 8)) and _PR_TOPK_OK:
+        # PR #6354's Ascend topk (sort-based, TLE custom ops): returns
+        # (values, int32 indices); copy indices into our output buffer
+        vals, idx = _pr_topk(logits, k=block_topk)
+        _pr_topk_fixup_kernel[(triton.cdiv(idx.numel(), 1024),)](
+            vals, idx, block_indices, idx.numel(), BLOCK=1024
+        )
+        return
     if (
         _TLE_TOPK_ENABLED
-        and os.environ.get(_TLE_TOPK_ENV, "auto").lower() != "persistent"
+        and mode != "persistent"
         and decode_query_len == 1
         and rows < _TLE_TOPK_MAX_ROWS
         and columns not in _TLE_TOPK_BAD_VOCAB
@@ -294,10 +324,21 @@ def _qsa_mqa_paged_score_dot_kernel(
             # Padded q rows are exactly zero -> their dot rows are zero and
             # relu keeps them zero; no head mask needed on the output.
             score = tl.sum(tl.maximum(prod, 0.0), axis=0)
+            # Store -inf for non-live columns too: consumers that scan the
+            # whole row (e.g. the PR topk, which has no visible-length
+            # input) must not see uninitialized garbage there.
             tl.store(
                 logits_ptr + row * stride_logits_row + cols,
-                score / score_divisor,
-                mask=live,
+                tl.where(live, score / score_divisor, -float("inf")),
+                mask=(cols < columns) & (cols < (page + 1) * PAGE_SIZE),
+            )
+        else:
+            # tiles fully beyond visible are skipped by the guard above;
+            # store -inf for them too so no garbage remains in the buffer
+            tl.store(
+                logits_ptr + row * stride_logits_row + cols,
+                tl.full((BLOCK_N,), -float("inf"), dtype=tl.float32),
+                mask=(cols < columns) & (cols < (page + 1) * PAGE_SIZE),
             )
 
 

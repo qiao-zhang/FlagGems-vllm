@@ -19,24 +19,20 @@ import flaggems_vllm
 
 from . import base
 
+# try:
+    # from vllm.models.qwen4_exp.nvidia.ops.qsa_indexer import (
+        # qsa_select_paged_decode as _baseline_op,
+    # )
+# except Exception:
 try:
-    from vllm.models.qwen4_exp.nvidia.ops.qsa_indexer import (
-        qsa_select_paged_decode as _baseline_op,
+    from .qsa_cann_ascend_baseline import (
+        cann_qsa_select_paged_decode as _baseline_op,
     )
 except Exception:
-    try:
-        # Ascend: the official CANN lightning-indexer op (vllm-ascend's
-        # production path).  Needs ASCEND_CUSTOM_OPP_PATH to point at the
-        # opp tree that ships the kernel, e.g.
-        # /usr/local/Ascend/cann-9.0.0-beta.2/opp
-        from .qsa_cann_ascend_baseline import (
-            cann_qsa_select_paged_decode as _baseline_op,
-        )
-    except Exception:
-        # last resort: the vendored vllm-ascend triton implementation
-        from .qsa_vllm_ascend_baseline import (
-            vllm_ascend_qsa_select_paged_decode as _baseline_op,
-        )
+    # last resort: the vendored vllm-ascend triton implementation
+    from .qsa_vllm_ascend_baseline import (
+        vllm_ascend_qsa_select_paged_decode as _baseline_op,
+    )
 
 
 # --- Fixed production constants (Qwen3.8-Flash-Next-FP8-p32768d1024) ---
