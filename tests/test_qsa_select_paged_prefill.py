@@ -975,7 +975,7 @@ def test_ascend_prefill_narrow_width(contexts):
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
 def test_ascend_prefill_910b_fast_path_width(int8):
-    # 4096 <= width <= 25600 exercises the BLOCK_N=128 kernel on 910B.
+    # 4096 <= width <= 25600 exercises the page-aligned BLOCK_N=256 kernel on 910B.
     args, capacity = ascend_make_inputs((4608, 4096), int8=int8, seed=5)
     op(*args)
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
@@ -1098,10 +1098,10 @@ def test_ascend_prefill_topk_fallback(monkeypatch):
 
 
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
-@pytest.mark.parametrize("num_heads", [8, 20])
+@pytest.mark.parametrize("num_heads", [8, 20, 64])
 def test_ascend_prefill_general_heads(num_heads):
-    # Heads other than 4 cannot use the 910B fast path: the conservative kernel
-    # pads every cube tile to 16 lanes and masks the unused heads.
+    # Heads other than 4 cannot use the 910B fast path: the conservative
+    # BLOCK_N=32 kernel pads the head tile to BLOCK_H and masks unused heads.
     args, capacity = ascend_make_inputs((4608, 4096), num_heads=num_heads, seed=21)
     assert op(*args) is None
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
@@ -1118,7 +1118,7 @@ def test_ascend_prefill_generic_block_n(monkeypatch, int8):
     args, capacity = ascend_make_inputs((4608, 4096), int8=int8, seed=23)
     compressed = math.ceil(args[9] / args[6])
     width = min(args[2].shape[1] * args[1].shape[1], math.ceil(compressed / 64) * 64)
-    assert module._score_block_n(args[0], args[1], args[2], width) == 128
+    assert module._score_block_n(args[0], args[1], args[2], width) == 256
     monkeypatch.setattr(module, "_is_910b", lambda *_: False)
     assert module._score_block_n(args[0], args[1], args[2], width) == 32
     assert op(*args) is None
