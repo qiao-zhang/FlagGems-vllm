@@ -88,7 +88,7 @@ SHAPE_LIST = (
         (80, 1, 4, 128),
         (64, 1, 4, 512),
         (8, 1, 4, 1024),
-        #(32, 1, 4, 2048),
+        # (32, 1, 4, 2048),
     ]
 )
 # (token_topk, compress_ratio) — production-legal block_topk values are
@@ -271,6 +271,9 @@ _ACCURACY_CASES = [
 ]
 
 
+# tools/ci_checks/check_operator_markers.py requires at least one function-level
+# marker; the module-level `pytestmark` above already applies it to every case.
+@pytest.mark.qsa_select_paged_decode
 @pytest.mark.parametrize("topk_path", _TOPK_PATHS)
 @pytest.mark.parametrize("shape, topk_cfg", _ACCURACY_CASES)
 @pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
@@ -717,9 +720,12 @@ def _check_production_rows(
         ]
     ),
 )
+# The vllm baseline is an NVIDIA Triton kernel whose ``tl.arange`` bound is not
+# constexpr; FlagTree on Ascend rejects that, so the comparison is CUDA-only.
+# Ascend selection is still checked against the fp32 reference scores above.
 @pytest.mark.skipif(
-    (not _HAS_DEVICE) or (not _HAS_VLLM_QSA),
-    reason="requires an accelerator and the vllm baseline",
+    (not _HAS_DEVICE) or (not _HAS_VLLM_QSA) or device != "cuda",
+    reason="requires a CUDA accelerator and the vllm Triton baseline",
 )
 def test_qsa_select_paged_decode_vs_vllm(shape):
     num_requests, dql, num_heads, max_pages = shape

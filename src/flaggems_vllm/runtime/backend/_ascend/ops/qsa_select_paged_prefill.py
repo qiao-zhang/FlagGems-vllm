@@ -21,13 +21,17 @@ import torch
 import triton
 import triton.language as tl
 
-from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import (
-    _PersistentTopKScratch,
-    _psegmerge_applicable,
-    persistent_topk,
-)
+from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
 
-_QSA_TOPK_BLOCK = 256
+try:
+    from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
+        top_k_per_row_with_ranges as _tle_top_k_with_ranges,
+    )
+
+    _TLE_TOPK_OK = True
+except Exception:  # pragma: no cover - depends on the installed FlagTree
+    _tle_top_k_with_ranges = None
+    _TLE_TOPK_OK = False
 
 
 @lru_cache(maxsize=None)
@@ -349,24 +353,27 @@ def qsa_select_paged_prefill(
         raise ValueError("Logits budget must be nonnegative")
     chunk_cap = _prefill_chunk_cap(q, k_cache, page_table, query_start_loc, width, k)
     chunk_rows = min(rows, chunk_cap, max(1, budget_mb * 1024 * 1024 // (width * 4)))
-    # The TopK backend allocates lazily when it actually selects persistent
-    # segment merge. Keep these buffers local to this call and NPU stream.
-    topk_kwargs = {}
-    if (
-        k == 512
-        and rows >= 2 * chunk_rows
-        and _psegmerge_applicable(chunk_rows, width, k)
-    ):
-        index = q.device.index
-        if _is_910b(torch.npu.current_device() if index is None else index):
-            topk_kwargs["persistent_scratch"] = _PersistentTopKScratch()
     with torch.npu.device(q.device):
         owners = _build_owners(q, page_table, query_start_loc)
         logits = torch.empty((chunk_rows, width), device=q.device, dtype=torch.float32)
-        workspace = torch.empty((1024 * 1024,), device=q.device, dtype=torch.uint8)
+        # Every row selects from [0, visible_blocks[row]), so the TLE range
+        # pipeline needs no ranges kernel: hand it a zero row-start buffer and
+        # the visibility counts as row ends (same trick as the decode op).
+        row_starts = (
+            torch.zeros((chunk_rows,), dtype=torch.int32, device=q.device)
+            if _TLE_TOPK_OK
+            else None
+        )
+        workspace = (
+            None
+            if _TLE_TOPK_OK
+            else torch.empty((1024 * 1024,), device=q.device, dtype=torch.uint8)
+        )
         for first in range(0, rows, chunk_rows):
             count = min(chunk_rows, rows - first)
             chunk = logits[:count]
+            visible_chunk = visible_blocks[first : first + count]
+            output_chunk = block_indices[first : first + count]
             _score(
                 q,
                 k_cache,
@@ -377,16 +384,26 @@ def qsa_select_paged_prefill(
                 offset=first,
                 owners=owners,
             )
-            persistent_topk(
-                chunk,
-                visible_blocks[first : first + count],
-                block_indices[first : first + count],
-                workspace,
-                k=k,
-                max_seq_len=width,
-                block=_QSA_TOPK_BLOCK,
-                **topk_kwargs,
-            )
+            if _TLE_TOPK_OK:
+                _tle_top_k_with_ranges(
+                    chunk,
+                    row_starts[:count],
+                    visible_chunk,
+                    output_chunk,
+                    count,
+                    chunk.stride(0),
+                    chunk.stride(1),
+                    k,
+                )
+            else:
+                persistent_topk(
+                    chunk,
+                    visible_chunk,
+                    output_chunk,
+                    workspace,
+                    k=k,
+                    max_seq_len=width,
+                )
 
 
 __all__ = ["qsa_select_paged_prefill"]

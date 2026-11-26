@@ -195,3 +195,67 @@ def cann_qsa_select_paged_decode(
             decode_query_len,
         )
     block_indices.copy_(groups)
+
+
+def _packed_owners(query_start_loc, rows):
+    """Row -> request index for packed prefill (offsets may start above zero)."""
+    ends = (query_start_loc[1:] - query_start_loc[0]).to(torch.int64)
+    row = torch.arange(rows, device=query_start_loc.device, dtype=torch.int64)
+    owners = (row[:, None] >= ends[None, :]).sum(1)
+    return owners.clamp_max(ends.numel() - 1)
+
+
+def cann_qsa_select_paged_prefill(
+    q,
+    k_cache,
+    page_table,
+    query_start_loc,
+    visible_blocks,
+    token_topk,
+    compress_ratio,
+    max_query_len,
+    block_indices,
+    max_seq_len,
+) -> None:
+    """CANN-op baseline with the (Ascend) ``qsa_select_paged_prefill`` contract.
+
+    Every query row is scored against its request's physical pages with the
+    row's own visible count, so the fused ``npu_lightning_indexer`` call is the
+    same shape as the decode baseline; only the per-row block table differs
+    (packed requests come from ``query_start_loc``).
+    """
+    del max_query_len, max_seq_len
+    rows = q.shape[0]
+    if rows == 0:
+        return
+    block_topk = token_topk // compress_ratio
+    _check_contract(k_cache, page_table, block_topk)
+    owners = _packed_owners(query_start_loc, rows)
+    row_table = page_table.index_select(0, owners).contiguous()
+    weights = torch.full(
+        (rows, q.shape[1]),
+        1.0 / math.sqrt(q.shape[2]),
+        dtype=torch.float32,
+        device=q.device,
+    )
+    groups, _ = torch.ops.npu.npu_lightning_indexer.default(
+        q,
+        k_cache,
+        weights,
+        actual_seq_lengths_query=torch.arange(
+            1, rows + 1, dtype=torch.int32, device=q.device
+        ),
+        actual_seq_lengths_key=visible_blocks,
+        block_table=row_table,
+        layout_query="TND",
+        layout_key="PA_BSND",
+        sparse_count=block_topk,
+        sparse_mode=0,
+        pre_tokens=9223372036854775807,
+        next_tokens=9223372036854775807,
+        return_value=False,
+    )
+    block_indices.copy_(groups.squeeze(1))
+
+
+__all__ = ["cann_qsa_select_paged_decode", "cann_qsa_select_paged_prefill"]

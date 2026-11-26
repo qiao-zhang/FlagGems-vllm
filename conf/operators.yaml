@@ -2096,6 +2096,22 @@ ops:
   - Attention
   stages:
   - beta: '5.3'
+- id: qsa_select_paged_prefill
+  description: |
+      Select compressed QSA key groups for packed prefill queries from a paged cache.
+      Supports BF16 and FP8 E4M3FN on NVIDIA SM90 with caller-provided visibility,
+      FP32 scoring, block Top-K 512/1024/2048, and -1 padding for short rows.
+      Direct-call Python API; does not expand group indices to original tokens.
+  for:
+  - vllm.models.qwen4_exp.nvidia.ops.qsa_indexer.qsa_select_paged_prefill
+  labels:
+    - fused
+    - Attention
+    - vLLM
+  kind:
+    - Attention
+  stages:
+    - alpha: '5.4'
 - id: qsa_select_paged_decode
   description: 'QSA (Qwen4Exp / Qwen3.8-Flash-Next sparse attention) indexer decode-step
 
