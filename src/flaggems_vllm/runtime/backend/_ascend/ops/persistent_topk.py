@@ -738,6 +738,93 @@ _PSEGMERGE_SORT_MAX_K = 2048
 # k=2048 shapes past ~146 rows to `radix_hist`, which is 25-55x slower there.
 _PSEGMERGE_BYTE_BUDGET = 2 << 30
 
+# Reusable GM scratch for the persistent segmerge route.  Every slot a kernel
+# reads is written by that same kernel (the companion `nv` buffer carries the
+# valid counts), so one allocation can serve every call that has the same
+# geometry.  Caching the seven buffers removes seven allocator round-trips per
+# operator call, which is a visible share of the host side at decode batch
+# sizes (qsa_select_paged_decode measures ~690us of host time per call at
+# rows=1 on 910B while its device kernels take ~28us).  Single-stream callers
+# only, matching the `_get_logits` cache in the QSA decode path.
+#
+# Two bounds keep the cache finite: an entry count and a per-route byte budget
+# (a single set can already reach `_PSEGMERGE_BYTE_BUDGET`, so counting entries
+# alone would allow tens of GiB).  Row counts are rounded up to a power of two
+# before they key the cache: decode batch sizes move step to step and an
+# exact-row key would re-allocate, then thrash, on nearly every step.  Every
+# consumer addresses these buffers with explicit row/stride arithmetic derived
+# from `num_rows`, never from the buffer shape, so a larger allocation is safe
+# -- it only wastes the tail.
+_PSEGMERGE_SCRATCH_MAX = 8
+_PSEGMERGE_SCRATCH_BYTES = 512 << 20
+_PSEGMERGE_SCRATCH: dict = {}
+_PSEGMERGE_HALF_SCRATCH: dict = {}
+
+
+def _psegmerge_rows(num_rows: int) -> int:
+    """Round the row count up to a power of two (see the cache note above)."""
+    return 1 << (max(1, num_rows) - 1).bit_length()
+
+
+def _psegmerge_cached(cache: dict, key, factory):
+    """Return the cached buffer set for `key`, allocating through `factory`."""
+    entry = cache.get(key)
+    if entry is not None:
+        return entry[1]
+    buffers = factory()
+    nbytes = sum(t.numel() * t.element_size() for t in buffers)
+    held = sum(e[0] for e in cache.values())
+    if len(cache) >= _PSEGMERGE_SCRATCH_MAX or (
+        cache and held + nbytes > _PSEGMERGE_SCRATCH_BYTES
+    ):
+        cache.clear()
+    cache[key] = (nbytes, buffers)
+    return buffers
+
+
+def _psegmerge_scratch(device, num_rows: int, segs: int, groups: int, k: int):
+    """Return the (props, nv_props, buf_a, buf_b, nv_a, nv_b, scratch) set."""
+    rows = _psegmerge_rows(num_rows)
+    f32 = torch.float32
+    i32 = torch.int32
+    return _psegmerge_cached(
+        _PSEGMERGE_SCRATCH,
+        (device, rows, segs, groups, k),
+        lambda: (
+            torch.empty((rows, segs, 2 * k), device=device, dtype=f32),
+            torch.empty((rows, segs), device=device, dtype=i32),
+            torch.empty((rows, groups, 2 * k), device=device, dtype=f32),
+            torch.empty((rows, groups, 2 * k), device=device, dtype=f32),
+            torch.empty((rows, groups), device=device, dtype=i32),
+            torch.empty((rows, groups), device=device, dtype=i32),
+            torch.empty((rows, 2 * k), device=device, dtype=f32),
+        ),
+    )
+
+
+def _psegmerge_half_scratch(
+    device, num_rows: int, segs: int, halves: int, groups: int, k: int
+):
+    """Same contract as `_psegmerge_scratch`, for the k > 1024 half route."""
+    rows = _psegmerge_rows(num_rows)
+    f32 = torch.float32
+    i32 = torch.int32
+    return _psegmerge_cached(
+        _PSEGMERGE_HALF_SCRATCH,
+        (device, rows, segs, halves, groups, k),
+        lambda: (
+            torch.empty((rows, halves, 2 * k), device=device, dtype=f32),
+            torch.empty((rows, halves), device=device, dtype=i32),
+            torch.empty((rows, groups, 2 * k), device=device, dtype=f32),
+            torch.empty((rows, groups, 2 * k), device=device, dtype=f32),
+            torch.empty((rows, groups), device=device, dtype=i32),
+            torch.empty((rows, groups), device=device, dtype=i32),
+            torch.empty((rows, segs), device=device, dtype=i32),
+            torch.empty((rows, segs, 2 * k), device=device, dtype=f32),
+            torch.empty((rows, 2 * k), device=device, dtype=f32),
+        ),
+    )
+
 
 def _psegmerge_sort_impl(k: int) -> int:
     """Device sort path for this k (see CUSTOM_OP_USAGE.md '排序路径')."""
@@ -1269,28 +1356,20 @@ def _persistent_topk_segmerge_persistent_half(
     segs = (max_seq_len + _SEGMERGE_SEG - 1) // _SEGMERGE_SEG
     halves = 2 * segs
     half_len = _SEGMERGE_SEG // 2
-    props = torch.empty(
-        (num_rows, halves, 2 * k), device=logits.device, dtype=torch.float32
-    )
-    nv_half = torch.empty((num_rows, halves), device=logits.device, dtype=torch.int32)
     first_groups = (segs + _PSEGMERGE_FANOUT - 1) // _PSEGMERGE_FANOUT
-    buf_a = torch.empty(
-        (num_rows, first_groups, 2 * k), device=logits.device, dtype=torch.float32
+    (
+        props,
+        nv_half,
+        buf_a,
+        buf_b,
+        nv_a,
+        nv_b,
+        nv_seg,
+        seg_props,
+        scratch,
+    ) = _psegmerge_half_scratch(
+        logits.device, num_rows, segs, halves, first_groups, k
     )
-    buf_b = torch.empty(
-        (num_rows, first_groups, 2 * k), device=logits.device, dtype=torch.float32
-    )
-    nv_a = torch.empty(
-        (num_rows, first_groups), device=logits.device, dtype=torch.int32
-    )
-    nv_b = torch.empty(
-        (num_rows, first_groups), device=logits.device, dtype=torch.int32
-    )
-    nv_seg = torch.empty((num_rows, segs), device=logits.device, dtype=torch.int32)
-    seg_props = torch.empty(
-        (num_rows, segs, 2 * k), device=logits.device, dtype=torch.float32
-    )
-    scratch = torch.empty((num_rows, 2 * k), device=logits.device, dtype=torch.float32)
     tmp_sz = _psegmerge_sort_tmp_size(half_len, k, _PSEGMERGE_SORT_S4096_K1_128_K2048)
     _psegmerge_half_seg_sort[(_PSEGMERGE_GRID,)](
         logits,
@@ -1371,24 +1450,10 @@ def _persistent_topk_segmerge_persistent(
     num_rows = logits.size(0)
     stride = logits.stride(0)
     segs = (max_seq_len + _SEGMERGE_SEG - 1) // _SEGMERGE_SEG
-    props = torch.empty(
-        (num_rows, segs, 2 * k), device=logits.device, dtype=torch.float32
-    )
-    nv_props = torch.empty((num_rows, segs), device=logits.device, dtype=torch.int32)
     first_groups = (segs + _PSEGMERGE_FANOUT - 1) // _PSEGMERGE_FANOUT
-    buf_a = torch.empty(
-        (num_rows, first_groups, 2 * k), device=logits.device, dtype=torch.float32
+    props, nv_props, buf_a, buf_b, nv_a, nv_b, scratch = _psegmerge_scratch(
+        logits.device, num_rows, segs, first_groups, k
     )
-    buf_b = torch.empty(
-        (num_rows, first_groups, 2 * k), device=logits.device, dtype=torch.float32
-    )
-    nv_a = torch.empty(
-        (num_rows, first_groups), device=logits.device, dtype=torch.int32
-    )
-    nv_b = torch.empty(
-        (num_rows, first_groups), device=logits.device, dtype=torch.int32
-    )
-    scratch = torch.empty((num_rows, 2 * k), device=logits.device, dtype=torch.float32)
     sort_impl = _psegmerge_sort_impl(k)
     tmp_sz = _psegmerge_sort_tmp_size(_SEGMERGE_SEG, k, sort_impl)
     _psegmerge_seg_sort[(_PSEGMERGE_GRID,)](
