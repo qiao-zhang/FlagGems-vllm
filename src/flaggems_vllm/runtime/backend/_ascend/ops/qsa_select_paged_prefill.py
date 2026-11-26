@@ -38,18 +38,34 @@ except Exception:  # pragma: no cover - depends on the installed FlagTree
     _TLE_TOPK_OK = False
 
 
+# Score-kernel launch knobs (A/B'd on 910B, see docs §14).  Unrolling the page
+# loop by 4 lets the compiler interleave the next page's DMA with the current
+# dot: -24% at 512x16896 and bitwise-identical scores (8 is worse, 16 fails to
+# compile).  Two program waves (40 blocks on 910B's 20 cube cores) add another
+# -5%: each program's DMA stalls overlap across waves.
+_SCORE_STAGES = 1
+_SCORE_UNROLL = 4
+_SCORE_NUM_WARPS = 4
+_SCORE_WAVES = 2
+_SCORE_MAX_PROGRAMS = 40
+
+
 @lru_cache(maxsize=None)
 def _score_programs(device_index):
-    """Bound the validated launch by the device Cube count; retain a safe fallback."""
+    """Two program waves over the cube cores, capped at the measured optimum.
+
+    A/B on 910B (20 cube cores): 40 blocks is 3-5% better than 20 because the
+    per-program DMA stalls overlap across waves; 24/48/64 measurably regress.
+    """
     try:
         props = triton.runtime.driver.active.utils.get_device_properties(device_index)
         for key in ("cube_core_num", "aic_core_num", "num_aicore"):
             count = props.get(key)
             if type(count) is int and count > 0:
-                return min(20, count)
+                return min(_SCORE_MAX_PROGRAMS, _SCORE_WAVES * count)
     except (AttributeError, RuntimeError, TypeError):
         pass
-    return 8
+    return _SCORE_MAX_PROGRAMS
 
 
 @lru_cache(maxsize=None)
@@ -142,6 +158,8 @@ def _paged_score_910b(
     BLOCK_N: tl.constexpr,
     BLOCK_H: tl.constexpr,
     WITH_SCALE: tl.constexpr,
+    STAGES: tl.constexpr,
+    UNROLL: tl.constexpr,
 ):
     """Page-aligned cube score: a work item is one (row, page tile).
 
@@ -179,7 +197,13 @@ def _paged_score_910b(
         # dots still execute), so underfilled rows skip them entirely.
         # Clamp by WIDTH so a violating ``visible`` cannot walk past the table.
         row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
-        for tile in range(lane_tile, row_tiles, tl.num_programs(1)):
+        for tile in tl.range(
+            lane_tile,
+            row_tiles,
+            tl.num_programs(1),
+            num_stages=STAGES,
+            loop_unroll_factor=UNROLL,
+        ):
             page = tile // tiles_per_page
             offs_p = (tile % tiles_per_page) * BLOCK_N + offs
             columns = page * PAGE + offs_p
@@ -305,7 +329,9 @@ def _score(
         BLOCK_N=block_n,
         BLOCK_H=block_h,
         WITH_SCALE=with_scale,
-        num_warps=4,
+        STAGES=_SCORE_STAGES,
+        UNROLL=_SCORE_UNROLL,
+        num_warps=_SCORE_NUM_WARPS,
     )
     return output
 
