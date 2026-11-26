@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""BF16 paged QSA selection for Ascend with FP32 scores and group indices."""
+"""Paged QSA selection for Ascend: BF16/INT8 scores, group indices."""
 
 import os
 from functools import lru_cache
@@ -22,6 +22,10 @@ import triton
 import triton.language as tl
 
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
+from flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode import (
+    _FILL_BLOCK,
+    _fill_visible_indices,
+)
 
 try:
     from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
@@ -61,7 +65,7 @@ def _score_block_n(q, cache, table, width):
     if index is None:
         index = torch.npu.current_device()
     eligible = (
-        q.dtype == torch.bfloat16
+        q.dtype in (torch.bfloat16, torch.int8)
         and q.shape[1:] == (4, 128)
         and cache.dtype == q.dtype
         and cache.shape[1:] == (192, 1, 128)
@@ -73,19 +77,6 @@ def _score_block_n(q, cache, table, width):
         and _is_910b(index)
     )
     return 128 if eligible else 32
-
-
-def _prefill_chunk_cap(q, cache, table, starts, width, k):
-    # Limit batching to the validated short-row TopK domain; keep budget enforcement below.
-    if (
-        k == 512
-        and starts.dtype == torch.int32
-        and starts.is_contiguous()
-        and 4096 <= width <= 16384
-        and _score_block_n(q, cache, table, width) == 128
-    ):
-        return 32
-    return 16
 
 
 @triton.jit
@@ -128,6 +119,8 @@ def _paged_score_910b(
     Owners,
     Visible,
     Out,
+    QS,
+    KS,
     SQ0: tl.constexpr,
     SQ1: tl.constexpr,
     SQ2: tl.constexpr,
@@ -138,12 +131,16 @@ def _paged_score_910b(
     ST1: tl.constexpr,
     SO0: tl.constexpr,
     SO1: tl.constexpr,
+    SQS0: tl.constexpr,
+    SKS0: tl.constexpr,
+    SKS1: tl.constexpr,
     HEADS: tl.constexpr,
     PAGE: tl.constexpr,
     WIDTH: tl.constexpr,
     OFFSET: tl.constexpr,
     ROWS: tl.constexpr,
     BLOCK_N: tl.constexpr,
+    WITH_SCALE: tl.constexpr,
 ):
     tiles: tl.constexpr = triton.cdiv(WIDTH, BLOCK_N)
     dims = tl.arange(0, 128)
@@ -167,7 +164,7 @@ def _paged_score_910b(
             + (columns % PAGE)[:, None] * SK1
             + dims[None, :] * SK3,
             mask=live[:, None],
-            other=0.0,
+            other=0,
         )
         scores = tl.full((BLOCK_N,), 0.0, tl.float32)
         # All dot dimensions are multiples of 16; only real heads contribute.
@@ -176,9 +173,23 @@ def _paged_score_910b(
             query = tl.load(
                 Q + row * SQ0 + heads[None, :] * SQ1 + dims[:, None] * SQ2,
                 mask=heads[None, :] < HEADS,
-                other=0.0,
+                other=0,
             )
-            dot = tl.dot(keys, query, out_dtype=tl.float32)
+            if WITH_SCALE:
+                # int8 dots to int32 (exact), then CANN's per-token-head and
+                # per-column dequant scales are applied in fp32.
+                qs = tl.load(QS + row * SQS0 + heads, mask=heads < HEADS, other=0.0).to(
+                    tl.float32
+                )
+                ks = tl.load(
+                    KS + physical * SKS0 + (columns % PAGE) * SKS1,
+                    mask=live,
+                    other=0.0,
+                ).to(tl.float32)
+                dot = tl.dot(keys, query, out_dtype=tl.int32).to(tl.float32)
+                dot = dot * qs[None, :] * ks[:, None]
+            else:
+                dot = tl.dot(keys, query, out_dtype=tl.float32)
             positive = tl.where(heads[None, :] < HEADS, tl.maximum(dot, 0.0), 0.0)
             scores += tl.sum(positive, axis=1)
         tl.store(
@@ -189,11 +200,28 @@ def _paged_score_910b(
 
 
 def _score(
-    q, cache, table, starts, visible, output, *, offset=0, programs=None, owners=None
+    q,
+    cache,
+    table,
+    starts,
+    visible,
+    output,
+    *,
+    offset=0,
+    programs=None,
+    owners=None,
+    q_scale=None,
+    k_scale=None,
 ):
     """Write unscaled FP32 scores; output rows select a chunk of packed Q."""
-    if q.device.type != "npu" or q.dtype != torch.bfloat16 or cache.dtype != q.dtype:
-        raise NotImplementedError("Ascend QSA requires NPU BF16 Q/K")
+    if q.device.type != "npu" or q.dtype not in (torch.bfloat16, torch.int8):
+        raise NotImplementedError("Ascend QSA requires NPU BF16/INT8 Q/K")
+    if cache.dtype != q.dtype:
+        raise ValueError("Ascend QSA requires matching Q/K dtype")
+    if (q_scale is None) != (k_scale is None):
+        raise ValueError("Ascend QSA requires both q_scale and k_scale or neither")
+    if (q.dtype == torch.int8) != (q_scale is not None):
+        raise ValueError("Ascend QSA int8 requires q_scale and k_scale")
     if q.ndim != 3 or q.shape[-1] != 128 or not 1 <= q.shape[1] <= 64:
         raise ValueError("Ascend QSA supports D128 and H1..64")
     if cache.ndim != 4 or cache.shape[2:] != (1, 128):
@@ -236,6 +264,7 @@ def _score(
             index = torch.npu.current_device()
         programs = _score_programs(index)
     grid = (min(programs, rows * triton.cdiv(width, block_n)),)
+    with_scale = q_scale is not None
     _paged_score_910b[grid](
         q,
         cache,
@@ -243,18 +272,24 @@ def _score(
         owners,
         visible,
         output,
+        q_scale if with_scale else q,
+        k_scale if with_scale else q,
         *q.stride(),
         cache.stride(0),
         cache.stride(1),
         cache.stride(3),
         *table.stride(),
         *output.stride(),
+        q_scale.stride(0) if with_scale else 0,
+        k_scale.stride(0) if with_scale else 0,
+        k_scale.stride(1) if with_scale else 0,
         HEADS=q.shape[1],
         PAGE=cache.shape[1],
         WIDTH=width,
         OFFSET=offset,
         ROWS=rows,
         BLOCK_N=block_n,
+        WITH_SCALE=with_scale,
         num_warps=4,
     )
     return output
@@ -271,8 +306,10 @@ def qsa_select_paged_prefill(
     max_query_len: int,
     block_indices: torch.Tensor,
     max_seq_len: int,
+    q_scale: torch.Tensor | None = None,
+    k_scale: torch.Tensor | None = None,
 ) -> None:
-    """Write compressed-group indices for packed BF16 prefill queries.
+    """Write compressed-group indices for packed BF16/INT8 prefill queries.
 
     Q is [rows,H,128], H=1..64; K is [pages,page_size,1,128]. Metadata
     and all operands reside on the same NPU. Request offsets may start
@@ -282,6 +319,15 @@ def qsa_select_paged_prefill(
     Visibility must be contiguous. Output must not overlap inputs.
     Output is contiguous int32 [rows,token_topk//compress_ratio], padded
     with -1. Selection order and tie-breaking are unspecified.
+
+    INT8 variant: ``q``/``k_cache`` are int8 and carry dequant scales —
+    ``q_scale`` [rows,H] and ``k_scale`` [pages,page_size,1] (fp16/fp32),
+    scoring per CANN QuantLightningIndexer: ``relu(dot*q_scale*k_scale)``
+    summed over heads. BF16 calls must not pass scales.
+
+    When the whole compressed width fits in ``token_topk//compress_ratio``
+    every visible column is selected, so the scores are skipped entirely
+    and the indices are written directly.
     """
     for name, value in (
         ("token_topk", token_topk),
@@ -296,12 +342,12 @@ def qsa_select_paged_prefill(
     k = token_topk // compress_ratio
     if k not in (512, 1024, 2048):
         raise NotImplementedError("Group TopK must be 512, 1024 or 2048")
-    if q.device.type != "npu" or q.dtype != torch.bfloat16:
-        raise NotImplementedError("Ascend QSA currently supports BF16 on NPU")
+    if q.device.type != "npu" or q.dtype not in (torch.bfloat16, torch.int8):
+        raise NotImplementedError("Ascend QSA supports BF16/INT8 on NPU")
     if q.ndim != 3 or q.shape[2] != 128 or not 1 <= q.shape[1] <= 64:
         raise NotImplementedError("Ascend QSA supports H1..64 and D128")
     if k_cache.dtype != q.dtype or k_cache.ndim != 4 or k_cache.shape[2:] != (1, 128):
-        raise ValueError("Expected BF16 cache [pages,page_size,1,128]")
+        raise ValueError("Expected same-dtype cache [pages,page_size,1,128]")
     if q.requires_grad or k_cache.requires_grad:
         raise NotImplementedError("QSA selection is inference-only")
     if any(
@@ -328,6 +374,31 @@ def qsa_select_paged_prefill(
         or not block_indices.is_contiguous()
     ):
         raise ValueError("Output must be contiguous int32 [rows,group_topk]")
+    is_int8 = q.dtype == torch.int8
+    if (q_scale is None) != (k_scale is None):
+        raise ValueError("Pass both q_scale and k_scale, or neither")
+    if is_int8 != (q_scale is not None):
+        raise ValueError(
+            "INT8 q/k_cache require q_scale and k_scale; BF16 must not pass them"
+        )
+    if is_int8:
+        scales = (("q_scale", q_scale), ("k_scale", k_scale))
+        for name, scale in scales:
+            if scale.dtype not in (torch.float16, torch.float32):
+                raise ValueError(f"{name} must be fp16/fp32, got {scale.dtype}")
+        if q_scale.shape != (rows, q.shape[1]):
+            raise ValueError(
+                f"q_scale must be {(rows, q.shape[1])}, got {tuple(q_scale.shape)}"
+            )
+        if k_scale.shape != k_cache.shape[:3]:
+            raise ValueError(
+                f"k_scale must be {tuple(k_cache.shape[:3])}, "
+                f"got {tuple(k_scale.shape)}"
+            )
+        if q_scale.stride() != (q.shape[1], 1):
+            raise ValueError("q_scale must be contiguous")
+        if k_scale.stride(-1) != 1 or k_scale.stride(1) != 1:
+            raise ValueError("k_scale must be contiguous")
     if max_query_len < 0 or max_seq_len < 0:
         raise ValueError("Maximum lengths must be nonnegative")
     if not rows:
@@ -351,8 +422,14 @@ def qsa_select_paged_prefill(
         raise ValueError("Invalid logits budget") from exc
     if budget_mb < 0:
         raise ValueError("Logits budget must be nonnegative")
-    chunk_cap = _prefill_chunk_cap(q, k_cache, page_table, query_start_loc, width, k)
-    chunk_rows = min(rows, chunk_cap, max(1, budget_mb * 1024 * 1024 // (width * 4)))
+    if width <= k:
+        # Select-all: every visible column fits, so the scores cannot affect
+        # the result.  Same fast path as decode; one tiny kernel, no score/TopK.
+        _fill_visible_indices[(rows,)](visible_blocks, block_indices, k, _FILL_BLOCK)
+        return
+    # One chunk unless the FP32 logits would exceed the workspace budget; the
+    # old 16/32-row cap turned a 512-row batch into ~80 launches.
+    chunk_rows = min(rows, max(1, budget_mb * 1024 * 1024 // (width * 4)))
     with torch.npu.device(q.device):
         owners = _build_owners(q, page_table, query_start_loc)
         logits = torch.empty((chunk_rows, width), device=q.device, dtype=torch.float32)
@@ -383,6 +460,8 @@ def qsa_select_paged_prefill(
                 chunk,
                 offset=first,
                 owners=owners,
+                q_scale=q_scale,
+                k_scale=k_scale,
             )
             if _TLE_TOPK_OK:
                 _tle_top_k_with_ranges(

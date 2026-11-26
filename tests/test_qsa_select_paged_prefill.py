@@ -827,6 +827,7 @@ def ascend_make_inputs(
     dql=1,
     visible=None,
     num_heads=_ASCEND_NUM_HEADS,
+    int8=False,
     seed=0,
     max_pages=None,
     num_blocks=None,
@@ -859,6 +860,11 @@ def ascend_make_inputs(
         device=_ASCEND_DEVICE,
         dtype=torch.bfloat16,
     )
+    if int8:
+        # CANN QuantLightningIndexer contract: int8 q/k plus fp16 dequant
+        # scales per token-head (q) and per column (k).
+        q = (q * 32).round().clamp(-127, 127).to(torch.int8)
+        k_cache = (k_cache * 32).round().clamp(-127, 127).to(torch.int8)
     perm = torch.randperm(num_blocks, generator=g, device=_ASCEND_DEVICE)
     page_table = perm.view(len(contexts), max_pages).to(torch.int32).contiguous()
     starts = (
@@ -885,12 +891,31 @@ def ascend_make_inputs(
         out,
         max(contexts) * _ASCEND_COMPRESS_RATIO,
     )
+    if int8:
+        q_scale = (
+            torch.rand(rows, num_heads, generator=g, device=_ASCEND_DEVICE) * 0.01
+            + 0.001
+        ).to(torch.float16)
+        k_scale = (
+            torch.rand(
+                num_blocks,
+                _ASCEND_PAGE_SIZE,
+                1,
+                generator=g,
+                device=_ASCEND_DEVICE,
+            )
+            * 0.01
+            + 0.001
+        ).to(torch.float16)
+        args = args + (q_scale, k_scale)
     return args, capacity
 
 
 def ascend_reference_scores(args, capacity):
     """fp32 golden scores [rows, capacity]; -inf beyond each row's visibility."""
     q, k_cache, page_table, starts, visible = args[:5]
+    q_scale = args[10] if len(args) > 10 else None
+    k_scale = args[11] if len(args) > 10 else None
     rows = q.shape[0]
     base = int(starts[0])
     scores = torch.full((rows, capacity), float("-inf"), device=_ASCEND_DEVICE)
@@ -905,8 +930,15 @@ def ascend_reference_scores(args, capacity):
         n = min(int(visible[row]), capacity)
         if n == 0:
             continue
-        keys = k_cache[page_table[owner][pages[:n]].long(), offs[:n], 0, :]
+        ids = page_table[owner][pages[:n]].long()
+        keys = k_cache[ids, offs[:n], 0, :]
         dots = q[row].float() @ keys.float().T
+        if q_scale is not None:
+            dots = (
+                dots
+                * q_scale[row].float()[:, None]
+                * k_scale[ids, offs[:n], 0].float()[None, :]
+            )
         scores[row, :n] = torch.relu(dots).sum(0) / math.sqrt(_ASCEND_HEAD_DIM)
     return scores
 
@@ -941,9 +973,10 @@ def test_ascend_prefill_narrow_width(contexts):
 
 
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
-def test_ascend_prefill_910b_fast_path_width():
+@pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
+def test_ascend_prefill_910b_fast_path_width(int8):
     # 4096 <= width <= 25600 exercises the BLOCK_N=128 kernel on 910B.
-    args, capacity = ascend_make_inputs((4608, 4096), seed=5)
+    args, capacity = ascend_make_inputs((4608, 4096), int8=int8, seed=5)
     op(*args)
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
@@ -1014,10 +1047,18 @@ def test_ascend_prefill_empty_batch():
         ("visible_dtype", ValueError),
         ("output_shape", ValueError),
         ("zero_max_len", ValueError),
+        ("int8_without_scales", ValueError),
+        ("bf16_with_scales", ValueError),
     ],
 )
 def test_ascend_prefill_invalid_contract(case, error):
-    args = list(ascend_make_inputs((1025,), seed=17)[0])
+    if case == "int8_without_scales":
+        args = list(ascend_make_inputs((1025,), int8=True, seed=17)[0][:10])
+    elif case == "bf16_with_scales":
+        args = list(ascend_make_inputs((1025,), seed=17)[0])
+        args += list(ascend_make_inputs((1025,), int8=True, seed=17)[0][10:])
+    else:
+        args = list(ascend_make_inputs((1025,), seed=17)[0])
     if case == "dtype":
         args[0] = args[0].float()
         args[1] = args[1].float()
@@ -1067,13 +1108,14 @@ def test_ascend_prefill_general_heads(num_heads):
 
 
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
-def test_ascend_prefill_generic_block_n(monkeypatch):
+@pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
+def test_ascend_prefill_generic_block_n(monkeypatch, int8):
     # The 910B gate also decides BLOCK_N on non-910 hardware; forcing it off must
     # keep the wide workload correct with the conservative 32-column tile.
     module = import_module(
         "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
     )
-    args, capacity = ascend_make_inputs((4608, 4096), seed=23)
+    args, capacity = ascend_make_inputs((4608, 4096), int8=int8, seed=23)
     compressed = math.ceil(args[9] / args[6])
     width = min(args[2].shape[1] * args[1].shape[1], math.ceil(compressed / 64) * 64)
     assert module._score_block_n(args[0], args[1], args[2], width) == 128
@@ -1103,3 +1145,79 @@ def test_ascend_prefill_int64_metadata():
     assert_ascend_selection(
         ascend_reference_scores(tuple(args), capacity), args[4], args[8]
     )
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+@pytest.mark.parametrize(
+    "contexts, dql", [((2048, 1024), 1), ((4096,), 2)], ids=["dql1", "dql2"]
+)
+def test_ascend_prefill_int8(contexts, dql):
+    # INT8 variant: int8 q/k with per-head q_scale and per-column k_scale,
+    # scored as relu(dot*qs*ks) per the CANN QuantLightningIndexer contract.
+    args, capacity = ascend_make_inputs(contexts, dql=dql, int8=True, seed=31)
+    assert op(*args) is None
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_int8_underfilled():
+    # Mixed short rows: visible <= block_topk selects everything, 0 selects
+    # nothing, and the scale path must keep both.
+    visible = [0, 1, 511, _ASCEND_BLOCK_TOPK, _ASCEND_BLOCK_TOPK + 1, 1024]
+    args, capacity = ascend_make_inputs(
+        (1024,) * len(visible), visible=visible, int8=True, seed=37
+    )
+    assert op(*args) is None
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+    counts = [int((args[8][row] >= 0).sum()) for row in range(len(visible))]
+    assert counts == [min(n, _ASCEND_BLOCK_TOPK) for n in visible]
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+@pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
+@pytest.mark.parametrize("fallback", [False, True], ids=["tle", "persistent"])
+def test_ascend_prefill_multi_chunk(monkeypatch, int8, fallback):
+    # budget 0 forces one row per chunk: the chunk loop must re-slice the
+    # logits row_starts/visible/output views correctly and reproduce the
+    # single-chunk result.
+    if fallback:
+        module = import_module(
+            "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+        )
+        monkeypatch.setattr(module, "_TLE_TOPK_OK", False)
+    args, capacity = ascend_make_inputs([1024] * 8, int8=int8, seed=33)
+    assert op(*args) is None
+    expected = args[8].clone()
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], expected)
+
+    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "0")
+    args = list(args)
+    args[8].fill_(-1)
+    assert op(*args) is None
+    assert_ascend_selection(
+        ascend_reference_scores(tuple(args), capacity), args[4], args[8]
+    )
+    assert torch.equal(args[8], expected)
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+@pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
+def test_ascend_prefill_select_all_skips_score(monkeypatch, int8):
+    # width <= block_topk: every visible column is selected, so the scores
+    # cannot change the result and the score kernel must not be launched.
+    module = import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    args, _ = ascend_make_inputs((256, 400, 512), int8=int8, seed=35)
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("score kernel must not launch when width <= block_topk")
+
+    monkeypatch.setattr(module, "_score", fail)
+    assert op(*args) is None
+    expected = torch.full(
+        (3, _ASCEND_BLOCK_TOPK), -1, dtype=torch.int32, device=_ASCEND_DEVICE
+    )
+    for row, n in enumerate((256, 400, 512)):
+        expected[row, :n] = torch.arange(n, device=_ASCEND_DEVICE)
+    assert torch.equal(args[8], expected)
