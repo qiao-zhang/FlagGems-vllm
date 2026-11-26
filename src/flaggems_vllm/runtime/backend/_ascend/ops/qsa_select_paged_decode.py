@@ -32,15 +32,18 @@ whose visible columns all fit ``block_topk`` skip scoring entirely, and
 ``columns <= block_topk`` skips the whole pipeline (the answer is [0,
 visible) + -1 without any score).  Shapes that cannot use the dot path
 (heads > 16 or non-pow2 head_dim) raise NotImplementedError.
-Top-k dispatches between two TLE-custom-op backends when the flagtree
-build provides them (e.g. flagtree 0.7.1a1 + bishengir 1.2.0 via PATH):
-``top_k_per_row_decode`` up to 64 rows (its segsort fast route's limit),
-the Ascend ``persistent_topk`` beyond — at 65-255 rows the TLE decode
-falls into its slower sampled pipeline, and from 256 rows persistent wins
-by ~5% anyway (measured on 910B, columns=16896).  Without TLE custom ops
-everything uses persistent_topk's radix-histogram route (~300us/row).  The TLE
-decode path serves decode_query_len == 1 only; longer speculative queries
-stay on persistent_topk.
+Top-k dispatches between two backends when the flagtree build provides the
+TLE custom ops (e.g. flagtree 0.7.1a1 + bishengir 1.2.0 via PATH): the
+``top_k_per_row_with_ranges`` pipeline (``visible_blocks`` as row ends, so the
+decode ranges kernel is skipped) up to ``SEGSORT_MAX_ROWS`` rows, and the
+Ascend ``persistent_topk`` beyond.  The with-ranges pipeline routes to the
+seg-sort fast path for that whole window (3 launches) and measures 1.4-1.5x
+``persistent_topk`` at 64/128/256/512 rows (0.076/0.127/0.236/0.453 vs
+0.113/0.193/0.345/0.642 ms on 910B, columns=16896, k=512, identical sets);
+above it seg-sort is unavailable and persistent_topk's radix route wins.
+Without TLE custom ops everything uses persistent_topk's radix-histogram
+route (~300us/row).  The TLE path serves decode_query_len == 1 only; longer
+speculative queries stay on persistent_topk.
 """
 
 import logging
@@ -55,6 +58,9 @@ import triton.language as tl
 from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK, _get_logits
 from flaggems_vllm.runtime import torch_device_fn
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    SEGSORT_MAX_ROWS,
+)
 
 try:
     from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
@@ -80,6 +86,11 @@ _INT8_SCALE_DTYPES = (torch.float16, torch.float32)
 
 _SCORE_MAX_BLOCK_N = 256
 _SCORE_NUM_WARPS = 4
+# Page-loop unrolling: 4 lets the compiler interleave the next page's DMA with
+# the current dot.  A/B on 910B (rows/columns, do_bench_npu): 32/16896 1.07x,
+# 128 1.17x, 512 1.22x; unroll 8 regresses at 512, 16 fails to compile.
+# Two program waves (40) are NOT adopted here: rows=1 regresses 0.84x.
+_SCORE_UNROLL = 4
 _SCORE_PAD_HEADS = 16  # tl.dot minimum M
 _FILL_BLOCK = 1024
 
@@ -152,14 +163,15 @@ _TLE_TOPK_BAD_VOCAB: set = set()  # per-vocab compile failures (UB overflow)
 #     raise at compile time and are caught per-vocab into _TLE_TOPK_BAD_VOCAB
 _TLE_TOPK_SEG = 4096
 
-# Rows split between the two TLE-capable topk backends (both compile the
-# dsa custom ops now; measured on 910B, columns=16896, bf16/int8):
-# top_k_per_row_decode wins at small batches, and its segsort fast route
-# only covers rows <= 64 — at 65-255 rows it falls into the sampled
-# pipeline and costs ~3-4x persistent_topk (stage profile: 1534us vs ~400us
-# at 128 rows).  Above 256 rows persistent_topk's persistent-segmerge route
-# wins by ~5%.  So TLE decode only serves rows <= 64.
-_TLE_TOPK_MAX_ROWS = 64
+# Rows split between the two topk backends (measured on 910B,
+# columns=16896, k=512).  ``top_k_per_row_with_ranges`` hands the visibility
+# straight to the prefill pipeline, which now routes to seg-sort for
+# ``SEGSORT_MAX_ROWS`` rows (3 launches) and beats persistent_topk by
+# 1.4-1.5x at 64/128/256/512 rows (0.076/0.127/0.236/0.453 vs
+# 0.113/0.193/0.345/0.642 ms, identical sets).  Past that window seg-sort is
+# unavailable (threshold pipeline, ~11 launches), so persistent_topk takes
+# over.
+_TLE_TOPK_MAX_ROWS = SEGSORT_MAX_ROWS
 
 
 def _tle_topk_safe(columns: int) -> bool:
@@ -286,6 +298,7 @@ def _qsa_mqa_paged_score_page_kernel(
     BLOCK_N: tl.constexpr,
     BLOCK_D: tl.constexpr,
     WITH_SCALE: tl.constexpr,
+    UNROLL: tl.constexpr,
 ) -> None:
     """Cube score kernel, two-level persistent loop (row outer, page inner).
 
@@ -342,7 +355,9 @@ def _qsa_mqa_paged_score_page_kernel(
             # Only the pages that hold visible columns: the tail beyond
             # ``visible`` is handled by the per-column ``live`` mask.
             num_tiles = tl.cdiv(visible, PAGE_SIZE) * TILES_PER_PAGE
-            for tile in range(lane_page, num_tiles, page_stride):
+            for tile in tl.range(
+                lane_page, num_tiles, page_stride, loop_unroll_factor=UNROLL
+            ):
                 page = tile // TILES_PER_PAGE
                 offs_p = (tile % TILES_PER_PAGE) * BLOCK_N + offs
                 cols = page * PAGE_SIZE + offs_p
@@ -358,9 +373,9 @@ def _qsa_mqa_paged_score_page_kernel(
                 )
                 # Clamp both bounds: a hostile page_table entry must not read
                 # outside the cache.  Out-of-range pages are masked by ``live``.
-                safe_page = tl.minimum(
-                    tl.maximum(physical_page, 0), num_pages - 1
-                ).to(tl.int64)
+                safe_page = tl.minimum(tl.maximum(physical_page, 0), num_pages - 1).to(
+                    tl.int64
+                )
                 keys = tl.load(
                     k_cache_ptr
                     + safe_page * stride_cache_block
@@ -560,6 +575,7 @@ def qsa_select_paged_decode(
             BLOCK_N=block_n,
             BLOCK_D=block_d,
             WITH_SCALE=is_int8,
+            UNROLL=_SCORE_UNROLL,
             num_warps=_SCORE_NUM_WARPS,
         )
         _select_topk(
