@@ -136,6 +136,39 @@ def test_top_k_per_row_prefill_radix_final_config_prefers_large_vocab():
 
 
 @pytest.mark.top_k_per_row_prefill
+def test_segsort_route_window_and_exact_segments():
+    """The seg-sort route only serves exact segment counts inside its window.
+
+    Exactly 8 segments measures inexact on 910B (a few of the k indices come
+    back suboptimal; 4/5/6/7 are exact), so those vocabularies must stay on
+    the threshold pipeline.  Routing is latency-bound, not throughput-bound:
+    the 3-launch seg-sort route stays 2-4x faster than the ~11-launch
+    pipeline up to SEGSORT_MAX_ROWS rows.
+    """
+    mod = pytest.importorskip(
+        "flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill"
+    )
+
+    # 16384 stays at 4 x 4096 segments (``<`` in the geometry helper).
+    assert mod._segsort_geometry(8192) == (2048, 4, 4)
+    assert mod._segsort_geometry(16384) == (4096, 4, 4)
+    assert mod._segsort_geometry(16896) == (4096, 5, 6)
+    assert mod._segsort_geometry(32768)[1] == 8
+
+    assert mod._segsort_selected(512, 16896, 512)
+    assert mod._segsort_selected(2048, 16896, 512)
+    assert mod._segsort_selected(8, 16384, 512)  # 4 segments after ``<``
+    assert not mod._segsort_selected(8, 32768, 512)  # 8 segments
+    assert not mod._segsort_selected(4096, 16896, 512)  # beyond row cap
+
+    # The route itself refuses 8 segments: its second-stage merge is 4-way
+    # and would drop a way (see the kernel comment).  Fails before any tensor
+    # access, so dummy args are fine.
+    with pytest.raises(AssertionError):
+        mod._run_segsort_route(None, None, None, None, 8, 0, 512, 32768)
+
+
+@pytest.mark.top_k_per_row_prefill
 @pytest.mark.parametrize("num_rows", NUM_ROWS_FULL_VOCAB)
 @pytest.mark.parametrize("vocab_size", [129280])  # DeepSeek V4 vocab size
 @pytest.mark.parametrize("top_k", [1024])  # DeepSeek V4 KV cache topk

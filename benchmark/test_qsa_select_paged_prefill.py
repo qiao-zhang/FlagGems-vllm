@@ -61,7 +61,7 @@ def _ascend_inputs(config, dtype, device):
     columns = min(columns, capacity)
     q = torch.randn(
         rows, ASCEND_NUM_HEADS, ASCEND_HEAD_DIM, device=device, dtype=torch.bfloat16
-    ).to(dtype)
+    )
     k_cache = torch.randn(
         ASCEND_BLOCKS,
         ASCEND_PAGE_SIZE,
@@ -69,7 +69,23 @@ def _ascend_inputs(config, dtype, device):
         ASCEND_HEAD_DIM,
         device=device,
         dtype=torch.bfloat16,
-    ).to(dtype)
+    )
+    scales = ()
+    if dtype == torch.int8:
+        # Ascend int8 variant: quantized q/k plus CANN's per-token-head and
+        # per-column dequant scales (fp16).
+        q = (q * 32).round().clamp(-127, 127).to(torch.int8)
+        k_cache = (k_cache * 32).round().clamp(-127, 127).to(torch.int8)
+        q_scale = (torch.rand(rows, ASCEND_NUM_HEADS, device=device) * 0.01 + 0.001).to(
+            torch.float16
+        )
+        k_scale = (
+            torch.rand(ASCEND_BLOCKS, ASCEND_PAGE_SIZE, 1, device=device) * 0.01 + 0.001
+        ).to(torch.float16)
+        scales = (q_scale, k_scale)
+    else:
+        q = q.to(dtype)
+        k_cache = k_cache.to(dtype)
     flat = torch.randperm(ASCEND_BLOCKS, device=device)
     entry = torch.arange(num_requests * ASCEND_MAX_PAGES, device=device)
     page_table = (
@@ -92,6 +108,7 @@ def _ascend_inputs(config, dtype, device):
         dql,
         block_indices,
         columns * ASCEND_COMPRESS_RATIO,
+        *scales,
     )
 
 
@@ -114,6 +131,20 @@ def test_ascend_prefill_vs_cann_bf16():
         op_name="qsa_select_paged_prefill_ascend_bf16",
         torch_op=cann_qsa_select_paged_prefill,
         dtypes=[torch.bfloat16],
+    )
+    bench.set_gems(flaggems_vllm.qsa_select_paged_prefill)
+    bench.run()
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(flaggems_vllm.device != "npu", reason="Ascend NPU required")
+def test_ascend_prefill_vs_cann_int8():
+    from .qsa_cann_ascend_baseline import cann_qsa_select_paged_prefill
+
+    bench = QSAPrefillAscendBenchmark(
+        op_name="qsa_select_paged_prefill_ascend_int8",
+        torch_op=cann_qsa_select_paged_prefill,
+        dtypes=[torch.int8],
     )
     bench.set_gems(flaggems_vllm.qsa_select_paged_prefill)
     bench.run()

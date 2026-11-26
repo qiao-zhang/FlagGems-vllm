@@ -166,7 +166,19 @@ ROWSORT_MAX_PROG = 512
 # pipeline, which has better per-row throughput at scale.
 SEGSORT_SEG = 2048  # segment sort width (sort_1d_pack sweet spot)
 SEGSORT_MAX_VOCAB = 32768  # 8 segments of 4096; merge caps at 2 levels
-SEGSORT_MAX_ROWS = 64  # latency-bound batches only; throughput crossover
+# Exactly 8 segments measures inexact (k indices come back suboptimal;
+# 5/6/7 segments are exact): the SEGS > 4 branch merges SA + ways 4..7, i.e.
+# 5 streams, but _ascend_topk_seg_merge_kernel's UB buffer holds 4 ways and
+# merge_exhaust_sort4 takes 4 streams -- way 7 is written past the buffer and
+# dropped.  Measured on 910B, k=512, rows 8..2048.  Vocabularies that would
+# need 8 segments stay on the threshold pipeline until the merge is 5-way.
+SEGSORT_MAX_SEGS = 7
+# Latency/throughput window.  The old 64-row cap assumed the threshold
+# pipeline wins on throughput past ~64 rows; measured on 910B it is still
+# 2-4x slower than segsort at 2048 rows (11 launches x ~140us host), so the
+# cap is now the props-memory bound below.
+SEGSORT_MAX_ROWS = 2048
+SEGSORT_MAX_PROP_BYTES = 96 * 1024 * 1024  # props scratch: rows*slots*2k*4
 # vs the threshold pipeline sits around 32-64 rows (probe)
 
 # Chunked route (top_k > CHUNK_K): per-round extraction cap.  One round
@@ -1837,7 +1849,15 @@ def _ascend_topk_seg_merge_kernel(
     # exhaustion merge, emit TOPK indices.  SEGS <= 4 merges directly;
     # 5..8 first merge ways 0-3 into scratch slot SA (props slot SEGS),
     # then SA + ways 4..SEGS-1 into the front of slot 0, which is
-    # unpacked from there.  Per-way lengths are clamped to the row's real
+    # unpacked from there.
+    # BUG(SEGS == 8): that second stage carries SA + ways 4..7 = 5 streams,
+    # but in_ub holds 4 ways and merge_exhaust_sort4 merges 4 streams, so
+    # way 7 is copied past the buffer (slot 4) and silently dropped ->
+    # a few of the TOPK indices come back suboptimal (capture 0.999 vs 1.0
+    # for 5/6/7 segments; measured on 910B, k=512, rows 8..2048).  The host
+    # keeps SEGS <= 7 (SEGSORT_MAX_SEGS) and routes 8-segment vocabularies
+    # to the threshold pipeline; a 5-way (or three-level) merge would lift
+    # that restriction.  Per-way lengths are clamped to the row's real
     # extent: partial segments contribute only their real proposals (the
     # sort pads with -inf) and empty segments (seg_sort early-exits
     # without writing) contribute nothing — their stream memory is never
@@ -2025,12 +2045,12 @@ def _top_k_per_row_prefill(
     # whole batch.  Fixup is a device-side sub-route of sampled.
     # Narrow rows with k == ROWSORT_K take the row-sort route instead: one
     # exact-width hardware sort per row beats the sampled pipeline by 2-7x
-    # there (measured), at any batch size.  Medium rows (up to 8 fixed-width
-    # segments) in small, latency-bound batches take the seg-sort route:
-    # 2 launches beat the 7-launch threshold pipeline until the throughput
-    # crossover (~64 rows, probe).  Only the BASE sort impl is used: the
-    # 4096-wide K-pruned impl measures ~100x slower (msprof), and vocabs
-    # beyond the UB/slot budgets take the threshold pipeline instead.
+    # there (measured), at any batch size.  Wider rows take the seg-sort
+    # route: 3 launches beat the ~11-launch threshold pipeline up to
+    # SEGSORT_MAX_ROWS rows (measured 2-4x at 2048 rows), provided the
+    # segment count is exact (<= SEGSORT_MAX_SEGS) and the props scratch
+    # stays inside SEGSORT_MAX_PROP_BYTES.  Only the BASE sort impl is used:
+    # the 4096-wide K-pruned impl measures ~100x slower (msprof).
     if top_k == ROWSORT_K:
         if vocab_size <= ROWSORT_MAX_VOCAB:
             _run_rowsort_route(
@@ -2044,7 +2064,9 @@ def _top_k_per_row_prefill(
                 vocab_size,
             )
             return
-        if vocab_size <= SEGSORT_MAX_VOCAB and num_rows <= SEGSORT_MAX_ROWS:
+        if vocab_size <= SEGSORT_MAX_VOCAB and _segsort_selected(
+            num_rows, vocab_size, top_k
+        ):
             _run_segsort_route(
                 logits,
                 row_starts,
@@ -2107,17 +2129,38 @@ def _run_rowsort_route(
     )
 
 
+def _segsort_geometry(vocab_size):
+    """(segment width, segments, props slots) for the seg-sort route.
+
+    SEG_LEN keeps the segment count at <= 8 (two merge levels max) and pow2
+    (tl.arange): 2048-wide sorts are the sort_1d_pack sweet spot; wider
+    vocabularies switch to 4096-wide segments.  ``<`` (not ``<=``) keeps a
+    16384-wide row at 4 x 4096 segments: exactly 8 segments measures inexact.
+    One scratch slot (SA) is appended after the raw ways for the second merge
+    level when SEGS > 4.
+    """
+    seg_len = SEGSORT_SEG if vocab_size < 8 * SEGSORT_SEG else 2 * SEGSORT_SEG
+    segs = triton.cdiv(vocab_size, seg_len)
+    slots = segs + (1 if segs > 4 else 0)
+    return seg_len, segs, slots
+
+
+def _segsort_selected(num_rows, vocab_size, top_k):
+    """Whether the seg-sort route is exact and inside its throughput window."""
+    _, segs, slots = _segsort_geometry(vocab_size)
+    return (
+        segs <= SEGSORT_MAX_SEGS
+        and num_rows <= SEGSORT_MAX_ROWS
+        and num_rows * slots * 2 * top_k * 4 <= SEGSORT_MAX_PROP_BYTES
+    )
+
+
 def _run_segsort_route(
     logits, row_starts, row_ends, indices, num_rows, stride0, top_k, vocab_size
 ):
-    # SEG_LEN keeps the segment count at <= 8 (two merge levels max) and
-    # pow2 (tl.arange): 2048-wide sorts are the sort_1d_pack sweet spot;
-    # wider vocabularies switch to 4096-wide segments.
-    seg_len = SEGSORT_SEG if vocab_size <= 8 * SEGSORT_SEG else 2 * SEGSORT_SEG
-    segs = triton.cdiv(vocab_size, seg_len)
-    # One scratch slot (SA) appended after the raw ways for the second
-    # merge level when SEGS > 4.
-    slots = segs + (1 if segs > 4 else 0)
+    seg_len, segs, slots = _segsort_geometry(vocab_size)
+    # The SEGS > 4 second stage is only 4-way: 8 segments would drop a way.
+    assert segs <= SEGSORT_MAX_SEGS, "8-segment segsort merge is inexact"
     padw = segs * seg_len
     pad_rows = min(2, num_rows)
     pad = torch.empty((pad_rows, padw), device=logits.device, dtype=torch.float32)

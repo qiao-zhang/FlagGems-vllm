@@ -216,13 +216,17 @@ def cann_qsa_select_paged_prefill(
     max_query_len,
     block_indices,
     max_seq_len,
+    q_scale=None,
+    k_scale=None,
 ) -> None:
     """CANN-op baseline with the (Ascend) ``qsa_select_paged_prefill`` contract.
 
     Every query row is scored against its request's physical pages with the
-    row's own visible count, so the fused ``npu_lightning_indexer`` call is the
-    same shape as the decode baseline; only the per-row block table differs
-    (packed requests come from ``query_start_loc``).
+    row's own visible count, so the fused indexer call is the same shape as the
+    decode baseline; only the per-row block table differs (packed requests come
+    from ``query_start_loc``).  BF16 routes to ``npu_lightning_indexer``; int8
+    (with ``q_scale`` [rows, heads] and ``k_scale`` [pages, page_size, 1])
+    routes to ``npu_quant_lightning_indexer`` through ``_cann_int8``.
     """
     del max_query_len, max_seq_len
     rows = q.shape[0]
@@ -232,6 +236,21 @@ def cann_qsa_select_paged_prefill(
     _check_contract(k_cache, page_table, block_topk)
     owners = _packed_owners(query_start_loc, rows)
     row_table = page_table.index_select(0, owners).contiguous()
+    if q.dtype == torch.int8:
+        if q_scale is None or k_scale is None:
+            raise ValueError("int8 inputs require q_scale and k_scale")
+        groups = _cann_int8(
+            q,
+            q_scale,
+            k_cache,
+            k_scale,
+            row_table,
+            visible_blocks,
+            block_topk,
+            1,
+        )
+        block_indices.copy_(groups)
+        return
     weights = torch.full(
         (rows, q.shape[1]),
         1.0 / math.sqrt(q.shape[2]),
