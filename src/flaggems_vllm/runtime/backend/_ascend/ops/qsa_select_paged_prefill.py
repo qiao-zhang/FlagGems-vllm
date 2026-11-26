@@ -26,6 +26,9 @@ from flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode import (
     _FILL_BLOCK,
     _fill_visible_indices,
 )
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    segsort_pad_slack,
+)
 
 try:
     from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
@@ -113,6 +116,25 @@ def _request_owners(
     tl.store(Owners + rows, owners, mask=rows < ROWS)
 
 
+_ROW_STARTS_CACHE: dict = {}
+
+
+def _get_row_starts(device, rows):
+    """Cached all-zero row starts for the TLE ranges entry.
+
+    Every row selects ``[0, visible_blocks[row])``, so the ranges kernel is
+    skipped by handing the pipeline a zero row-start buffer.  Building it with
+    ``torch.zeros`` costs one launch per call (137us at small batches), so the
+    buffer is cached per (device, rows) like the decode op does.
+    """
+    key = (device, rows)
+    buf = _ROW_STARTS_CACHE.get(key)
+    if buf is None:
+        buf = torch.zeros((rows,), dtype=torch.int32, device=device)
+        _ROW_STARTS_CACHE[key] = buf
+    return buf
+
+
 def _build_owners(q, table, starts):
     owners = torch.empty((q.shape[0],), device=q.device, dtype=torch.int32)
     _request_owners[(triton.cdiv(q.shape[0], 128),)](
@@ -160,6 +182,7 @@ def _paged_score_910b(
     WITH_SCALE: tl.constexpr,
     STAGES: tl.constexpr,
     UNROLL: tl.constexpr,
+    IDENTITY_OWNERS: tl.constexpr,
 ):
     """Page-aligned cube score: a work item is one (row, page tile).
 
@@ -182,7 +205,9 @@ def _paged_score_910b(
     lane_tile = tl.program_id(1)
     for local_row in range(tl.program_id(0), ROWS, tl.num_programs(0)):
         row = local_row + OFFSET
-        request = tl.load(Owners + row)
+        # Packed queries with one row per request: row == request, so the
+        # owners kernel (one launch) is not needed at all.
+        request = row if IDENTITY_OWNERS else tl.load(Owners + row)
         visible = tl.load(Visible + row)
         query = tl.load(
             Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :] * SQ2,
@@ -247,6 +272,7 @@ def _score(
     owners=None,
     q_scale=None,
     k_scale=None,
+    identity_owners=False,
 ):
     """Write unscaled FP32 scores; output rows select a chunk of packed Q."""
     if q.device.type != "npu" or q.dtype not in (torch.bfloat16, torch.int8):
@@ -289,7 +315,7 @@ def _score(
         return output
     if not visible.is_contiguous():
         raise ValueError("Visibility must be contiguous")
-    if owners is None:
+    if not identity_owners and owners is None:
         owners = _build_owners(q, table, starts)
     # Other layouts and workloads retain the conservative tile.
     block_n = _score_block_n(q, cache, table, width)
@@ -307,7 +333,7 @@ def _score(
         q,
         cache,
         table,
-        owners,
+        owners if owners is not None else q,
         visible,
         output,
         q_scale if with_scale else q,
@@ -331,6 +357,7 @@ def _score(
         WITH_SCALE=with_scale,
         STAGES=_SCORE_STAGES,
         UNROLL=_SCORE_UNROLL,
+        IDENTITY_OWNERS=identity_owners,
         num_warps=_SCORE_NUM_WARPS,
     )
     return output
@@ -471,17 +498,25 @@ def qsa_select_paged_prefill(
     # One chunk unless the FP32 logits would exceed the workspace budget; the
     # old 16/32-row cap turned a 512-row batch into ~80 launches.
     chunk_rows = min(rows, max(1, budget_mb * 1024 * 1024 // (width * 4)))
+    # Packed queries with exactly one row per request: owner(row) == row, so
+    # the owners kernel and its buffer are skipped entirely.
+    identity_owners = max_query_len == 1 and page_table.shape[0] == rows
     with torch.npu.device(q.device):
-        owners = _build_owners(q, page_table, query_start_loc)
-        logits = torch.empty((chunk_rows, width), device=q.device, dtype=torch.float32)
+        owners = (
+            None if identity_owners else _build_owners(q, page_table, query_start_loc)
+        )
+        # Tail slack lets the seg-sort top-k skip its pad kernel (one launch).
+        pad_slack = (
+            segsort_pad_slack(width, width, k, chunk_rows) if _TLE_TOPK_OK else 0
+        )
+        flat = torch.empty(
+            chunk_rows * width + pad_slack, device=q.device, dtype=torch.float32
+        )
+        logits = flat[: chunk_rows * width].view(chunk_rows, width)
         # Every row selects from [0, visible_blocks[row]), so the TLE range
         # pipeline needs no ranges kernel: hand it a zero row-start buffer and
         # the visibility counts as row ends (same trick as the decode op).
-        row_starts = (
-            torch.zeros((chunk_rows,), dtype=torch.int32, device=q.device)
-            if _TLE_TOPK_OK
-            else None
-        )
+        row_starts = _get_row_starts(q.device, chunk_rows) if _TLE_TOPK_OK else None
         workspace = (
             None
             if _TLE_TOPK_OK
@@ -503,6 +538,7 @@ def qsa_select_paged_prefill(
                 owners=owners,
                 q_scale=q_scale,
                 k_scale=k_scale,
+                identity_owners=identity_owners,
             )
             if _TLE_TOPK_OK:
                 _tle_top_k_with_ranges(
@@ -514,6 +550,7 @@ def qsa_select_paged_prefill(
                     chunk.stride(0),
                     chunk.stride(1),
                     k,
+                    zero_starts=True,
                 )
             else:
                 persistent_topk(

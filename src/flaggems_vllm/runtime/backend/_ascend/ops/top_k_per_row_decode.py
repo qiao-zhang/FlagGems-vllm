@@ -77,12 +77,27 @@ def top_k_per_row_decode(
         row_starts, row_ends, seq_lens, next_n, num_rows, BLOCK=1024
     )
     _prefill_impl(
-        logits, row_starts, row_ends, indices, num_rows, stride0, stride1, top_k
+        logits,
+        row_starts,
+        row_ends,
+        indices,
+        num_rows,
+        stride0,
+        stride1,
+        top_k,
     )
 
 
 def top_k_per_row_with_ranges(
-    logits, row_starts, row_ends, indices, num_rows, stride0, stride1, top_k
+    logits,
+    row_starts,
+    row_ends,
+    indices,
+    num_rows,
+    stride0,
+    stride1,
+    top_k,
+    zero_starts=False,
 ):
     """Top-K per row with caller-supplied ranges: row i selects from
     ``[row_starts[i], row_ends[i])``.
@@ -98,7 +113,15 @@ def top_k_per_row_with_ranges(
             "(triton.experimental.tle)"
         )
     _prefill_impl(
-        logits, row_starts, row_ends, indices, num_rows, stride0, stride1, top_k
+        logits,
+        row_starts,
+        row_ends,
+        indices,
+        num_rows,
+        stride0,
+        stride1,
+        top_k,
+        zero_starts=zero_starts,
     )
 
 

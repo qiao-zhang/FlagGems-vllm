@@ -60,6 +60,7 @@ from flaggems_vllm.runtime import torch_device_fn
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     SEGSORT_MAX_ROWS,
+    segsort_pad_slack,
 )
 
 try:
@@ -213,6 +214,7 @@ def _select_topk(
                     logits.stride(0),
                     logits.stride(1),
                     block_topk,
+                    zero_starts=True,
                 )
             else:
                 _tle_top_k_per_row_decode(
@@ -534,7 +536,13 @@ def qsa_select_paged_decode(
                 BLOCK=_FILL_BLOCK,
             )
             return
-        logits = _get_logits(rows, columns, q.device)
+        # Tail slack lets the seg-sort top-k skip its pad kernel (one launch).
+        logits = _get_logits(
+            rows,
+            columns,
+            q.device,
+            slack=segsort_pad_slack(columns, columns, block_topk, rows),
+        )
         # One dot per page when a page fits a single BLOCK_N (page_size 192 ->
         # BLOCK_N 256); wider pages keep the tile loop inside the page body.
         block_n = min(

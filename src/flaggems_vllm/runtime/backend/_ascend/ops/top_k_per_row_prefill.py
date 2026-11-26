@@ -1710,16 +1710,16 @@ def _ascend_topk_seg_sort_kernel(
     logits_ptr,
     row_starts,
     row_ends,
-    pad_ptr,  # [pad_rows, PADW] fp32 scratch: -inf-padded tail-row copies
+    pad_ptr,  # [pad_rows, pad_stride] fp32: tail-row copies or a logits alias
     props_ptr,  # [num_rows, SLOTS, 2*TOPK] fp32 proposal streams
     stride0,
+    pad_stride,  # SEGS*SEG_LEN for the pad buffer, stride0 for the alias
     num_rows,
     pad_rows,  # min(2, num_rows)
     TOPK: tl.constexpr,
     SEGS: tl.constexpr,
     SLOTS: tl.constexpr,  # SEGS + merge scratch slots (SA)
     SEG_LEN: tl.constexpr,
-    PADW: tl.constexpr,  # == SEGS * SEG_LEN
     TMP_SZ: tl.constexpr,
     SORT_IMPL: tl.constexpr,
 ):
@@ -1731,7 +1731,9 @@ def _ascend_topk_seg_sort_kernel(
     # row n-3 and earlier stay in bounds); those rows read from the
     # -inf-padded scratch written by the pad kernel instead (a tl.where
     # address clamp here would scalarize the load and slow the whole
-    # kernel ~40x, msprof).
+    # kernel ~40x, msprof).  When the caller owns zero row starts and
+    # allocated tail slack in the logits storage, ``pad_ptr`` aliases those
+    # rows (``pad_stride == stride0``) and the pad kernel is skipped.
     pid = tl.program_id(0)
     seg = pid % SEGS
     row_id = pid // SEGS
@@ -1751,7 +1753,7 @@ def _ascend_topk_seg_sort_kernel(
         # Pointer phis across runtime branches miscompile on this backend;
         # the load stays inside the branch so the phi is on the tensor.
         x = tl.load(
-            pad_ptr + (row_id - (num_rows - pad_rows)) * PADW + offs,
+            pad_ptr + (row_id - (num_rows - pad_rows)) * pad_stride + offs,
             mask=m,
             other=float("-inf"),
         )
@@ -1998,7 +2000,15 @@ def _compact_chunks_per_row(num_rows):
 
 
 def top_k_per_row_prefill(
-    logits, row_starts, row_ends, indices, num_rows, stride0, stride1, top_k
+    logits,
+    row_starts,
+    row_ends,
+    indices,
+    num_rows,
+    stride0,
+    stride1,
+    top_k,
+    zero_starts=False,
 ):
     """Top-K per row for prefill phase of DeepSeek V4 sparse attention.
 
@@ -2009,12 +2019,28 @@ def top_k_per_row_prefill(
     """
     logger.debug("GEMS_ASCEND TOP_K_PER_ROW_PREFILL")
     _top_k_per_row_prefill(
-        logits, row_starts, row_ends, indices, num_rows, stride0, stride1, top_k
+        logits,
+        row_starts,
+        row_ends,
+        indices,
+        num_rows,
+        stride0,
+        stride1,
+        top_k,
+        zero_starts=zero_starts,
     )
 
 
 def _top_k_per_row_prefill(
-    logits, row_starts, row_ends, indices, num_rows, stride0, stride1, top_k
+    logits,
+    row_starts,
+    row_ends,
+    indices,
+    num_rows,
+    stride0,
+    stride1,
+    top_k,
+    zero_starts=False,
 ):
     # Log-free body: decode forwards here after emitting its own log line.
     vocab_size = logits.shape[1]
@@ -2076,6 +2102,7 @@ def _top_k_per_row_prefill(
                 stride0,
                 top_k,
                 vocab_size,
+                zero_starts=zero_starts,
             )
             return
     if top_k > CHUNK_K:
@@ -2155,29 +2182,69 @@ def _segsort_selected(num_rows, vocab_size, top_k):
     )
 
 
+def segsort_pad_slack(vocab_size, stride0, top_k, num_rows):
+    """Extra fp32 elements after the last logits row that let the seg-sort
+    route skip its pad kernel (one launch per call).
+
+    Zero when the seg-sort route cannot serve this shape (the threshold
+    pipeline has no pad kernel).  Callers that own all-zero ``row_starts``
+    allocate ``rows*stride0 + slack`` elements and pass ``zero_starts=True``.
+    """
+    if not _segsort_selected(num_rows, vocab_size, top_k):
+        return 0
+    seg_len, segs, _ = _segsort_geometry(vocab_size)
+    return max(0, segs * seg_len - stride0)
+
+
+def _logits_tail_fits(logits, stride0, num_rows, padw):
+    """Whether the logits storage already covers the tail rows' segmented
+    window (``[0, padw)`` per row, so ``(num_rows-1)*stride0 + padw``)."""
+    esize = logits.element_size()
+    avail = logits.untyped_storage().nbytes() // esize - logits.storage_offset()
+    return avail >= (num_rows - 1) * stride0 + padw
+
+
 def _run_segsort_route(
-    logits, row_starts, row_ends, indices, num_rows, stride0, top_k, vocab_size
+    logits,
+    row_starts,
+    row_ends,
+    indices,
+    num_rows,
+    stride0,
+    top_k,
+    vocab_size,
+    zero_starts=False,
 ):
     seg_len, segs, slots = _segsort_geometry(vocab_size)
     # The SEGS > 4 second stage is only 4-way: 8 segments would drop a way.
     assert segs <= SEGSORT_MAX_SEGS, "8-segment segsort merge is inexact"
     padw = segs * seg_len
     pad_rows = min(2, num_rows)
-    pad = torch.empty((pad_rows, padw), device=logits.device, dtype=torch.float32)
     props = torch.empty(
         (num_rows, slots, 2 * top_k), device=logits.device, dtype=torch.float32
     )
-    _ascend_topk_seg_pad_kernel[(pad_rows, triton.cdiv(padw, 4096))](
-        logits,
-        row_starts,
-        row_ends,
-        pad,
-        stride0,
-        num_rows,
-        pad_rows,
-        PADW=padw,
-        BLOCK=4096,
-    )
+    if zero_starts and _logits_tail_fits(logits, stride0, num_rows, padw):
+        # The caller's logits storage extends past the last row by padw, so
+        # the tail rows can be read in place: alias slot s to row
+        # (num_rows - pad_rows + s).  Saves the pad kernel launch; the only
+        # semantic difference is that _nan_as_inf is not applied (our
+        # producers write finite scores / -inf, never NaN).
+        pad = logits[num_rows - pad_rows :]
+        pad_stride = stride0
+    else:
+        pad = torch.empty((pad_rows, padw), device=logits.device, dtype=torch.float32)
+        pad_stride = padw
+        _ascend_topk_seg_pad_kernel[(pad_rows, triton.cdiv(padw, 4096))](
+            logits,
+            row_starts,
+            row_ends,
+            pad,
+            stride0,
+            num_rows,
+            pad_rows,
+            PADW=padw,
+            BLOCK=4096,
+        )
     _ascend_topk_seg_sort_kernel[(num_rows * segs,)](
         logits,
         row_starts,
@@ -2185,13 +2252,13 @@ def _run_segsort_route(
         pad,
         props,
         stride0,
+        pad_stride,
         num_rows,
         pad_rows,
         TOPK=top_k,
         SEGS=segs,
         SLOTS=slots,
         SEG_LEN=seg_len,
-        PADW=padw,
         TMP_SZ=seg_len * SORT_TMP_MUL,
         SORT_IMPL=_SORT_IMPL_BASE,
     )

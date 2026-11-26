@@ -169,6 +169,52 @@ def test_segsort_route_window_and_exact_segments():
 
 
 @pytest.mark.top_k_per_row_prefill
+def test_segsort_pad_alias_matches_pad_kernel():
+    """`zero_starts` + tail slack must be bit-identical to the pad kernel.
+
+    The seg-sort route normally copies the last rows into a pad buffer (one
+    launch).  With all-zero row starts and `padw` slack after the last row it
+    reads those rows in place instead; both paths must agree exactly.
+    """
+    mod = pytest.importorskip(
+        "flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill"
+    )
+    rows, vocab, k = 8, 16896, 512
+    slack = mod.segsort_pad_slack(vocab, vocab, k, rows)
+    assert slack == 5 * 4096 - vocab  # segs=5, seg_len=4096
+
+    torch.manual_seed(0)
+    flat = torch.rand(rows * vocab + slack, device=device)
+    logits = flat[: rows * vocab].view(rows, vocab)
+    no_slack = logits.clone()  # fresh allocation without the tail slack
+    starts = torch.zeros(rows, dtype=torch.int32, device=device)
+    lens = torch.randint(
+        max(k + 1, vocab // 2),
+        vocab + 1,
+        (rows,),
+        device=device,
+        dtype=torch.int32,
+    )
+    alias = torch.full((rows, k), -1, dtype=torch.int32, device=device)
+    padded = torch.full((rows, k), -1, dtype=torch.int32, device=device)
+    public = torch.full((rows, k), -1, dtype=torch.int32, device=device)
+
+    mod._run_segsort_route(
+        logits, starts, lens, alias, rows, vocab, k, vocab, zero_starts=True
+    )
+    mod._run_segsort_route(
+        no_slack, starts, lens, padded, rows, vocab, k, vocab, zero_starts=False
+    )
+    flaggems_vllm.top_k_per_row_prefill(
+        logits, starts, lens, public, rows, vocab, 1, k, zero_starts=True
+    )
+    torch.npu.synchronize()
+
+    assert torch.equal(alias, padded)
+    assert torch.equal(alias, public)
+
+
+@pytest.mark.top_k_per_row_prefill
 @pytest.mark.parametrize("num_rows", NUM_ROWS_FULL_VOCAB)
 @pytest.mark.parametrize("vocab_size", [129280])  # DeepSeek V4 vocab size
 @pytest.mark.parametrize("top_k", [1024])  # DeepSeek V4 KV cache topk

@@ -42,13 +42,26 @@ _LOGITS_CACHE: dict = {}
 _LOGITS_CACHE_MAX = 64
 
 
-def _get_logits(rows: int, columns: int, device) -> torch.Tensor:
-    key = (rows, columns, device)
+def _get_logits(rows: int, columns: int, device, slack: int = 0) -> torch.Tensor:
+    """Cached fp32 logits buffer ``[rows, columns]`` (row stride ``columns``).
+
+    ``slack > 0`` allocates that many extra elements after the last row and
+    keeps them in the storage (the returned view still has
+    ``rows * columns`` elements).  The Ascend seg-sort top-k uses it to read
+    the tail rows in place instead of copying them into a pad buffer.
+    """
+    key = (rows, columns, slack, device)
     buf = _LOGITS_CACHE.get(key)
     if buf is None:
         if len(_LOGITS_CACHE) >= _LOGITS_CACHE_MAX:
             _LOGITS_CACHE.clear()
-        buf = torch.empty((rows, columns), dtype=torch.float32, device=device)
+        if slack:
+            flat = torch.empty(
+                rows * columns + slack, dtype=torch.float32, device=device
+            )
+            buf = flat[: rows * columns].view(rows, columns)
+        else:
+            buf = torch.empty((rows, columns), dtype=torch.float32, device=device)
         _LOGITS_CACHE[key] = buf
     return buf
 
