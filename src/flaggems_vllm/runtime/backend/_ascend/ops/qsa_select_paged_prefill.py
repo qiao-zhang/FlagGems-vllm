@@ -120,6 +120,28 @@ def _request_owners(
 
 
 _ROW_STARTS_CACHE: dict = {}
+_LOGITS_CACHE: dict = {}
+# 512 MiB of cached fp32 logits, bucketed by power-of-two row count so a step
+# change in chunk_rows reuses the buffer instead of re-allocating.
+_LOGITS_BUDGET = 128 * 1024 * 1024  # elements
+_LOGITS_CACHE_OK = os.environ.get("VLLM_QSA_NO_LOGITS_CACHE", "") == ""
+
+
+def _get_logits(rows, width, device, slack):
+    """Reusable fp32 logits workspace with the segsort tail slack."""
+    if not _LOGITS_CACHE_OK:
+        return torch.empty(rows * width + slack, device=device, dtype=torch.float32)
+    bucket = 1 << max(0, (rows - 1).bit_length())
+    key = (device, bucket, width)
+    need = rows * width + slack
+    buf = _LOGITS_CACHE.get(key)
+    if buf is None or buf.numel() < need:
+        size = bucket * width + slack
+        if sum(t.numel() for t in _LOGITS_CACHE.values()) + size > _LOGITS_BUDGET:
+            _LOGITS_CACHE.clear()
+        buf = torch.empty(size, device=device, dtype=torch.float32)
+        _LOGITS_CACHE[key] = buf
+    return buf
 
 
 def _get_row_starts(device, rows):
@@ -763,9 +785,7 @@ def qsa_select_paged_prefill(
         )
         # No tail slack: the shared top-k always runs its pad kernel.
         pad_slack = 0
-        flat = torch.empty(
-            chunk_rows * width + pad_slack, device=q.device, dtype=torch.float32
-        )
+        flat = _get_logits(chunk_rows, width, q.device, pad_slack)
         logits = flat[: chunk_rows * width].view(chunk_rows, width)
         # Every row selects from [0, visible_blocks[row]), so the TLE range
         # pipeline needs no ranges kernel: hand it a zero row-start buffer and
