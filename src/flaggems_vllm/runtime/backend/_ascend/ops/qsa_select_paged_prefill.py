@@ -237,14 +237,18 @@ def _paged_score_910b(
             columns = page * PAGE + offs_p
             live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
             physical = tl.load(Table + request * ST0 + page * ST1)
-            keys = tl.load(
-                K
-                + physical.to(tl.int64) * SK0
-                + offs_p[:, None] * SK1
-                + dims[None, :] * SK3,
-                mask=live[:, None],
-                other=0,
+            # Descriptor form: the page is one affine 2D block, and the 64 lanes
+            # past PAGE are zero-filled by boundary_check instead of a mask, so
+            # the scalar pipe does not build 256x128 addresses per page.
+            key_ptr = tl.make_block_ptr(
+                base=K + physical.to(tl.int64) * SK0,
+                shape=(PAGE, 128),
+                strides=(SK1, SK3),
+                offsets=((tile % tiles_per_page) * BLOCK_N, 0),
+                block_shape=(BLOCK_N, 128),
+                order=(1, 0),
             )
+            keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
             if WITH_SCALE:
                 ks = tl.load(
                     KS + physical * SKS0 + offs_p * SKS1,
@@ -376,14 +380,15 @@ def _paged_score_group_910b(
                 columns = page * PAGE + offs_p
                 live = (offs_p < PAGE) & (columns < WIDTH) & (columns < vmax)
                 physical = tl.load(Table + request * ST0 + page * ST1)
-                keys = tl.load(
-                    K
-                    + physical.to(tl.int64) * SK0
-                    + offs_p[:, None] * SK1
-                    + dims[None, :] * SK3,
-                    mask=live[:, None],
-                    other=0,
+                key_ptr = tl.make_block_ptr(
+                    base=K + physical.to(tl.int64) * SK0,
+                    shape=(PAGE, 128),
+                    strides=(SK1, SK3),
+                    offsets=((tile % tiles_per_page) * BLOCK_N, 0),
+                    block_shape=(BLOCK_N, 128),
+                    order=(1, 0),
                 )
+                keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
                 kt = tl.trans(keys)
                 if WITH_SCALE:
                     ks = tl.load(
@@ -431,14 +436,15 @@ def _paged_score_group_910b(
                 columns = page * PAGE + offs_p
                 live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
                 physical = tl.load(Table + request * ST0 + page * ST1)
-                keys = tl.load(
-                    K
-                    + physical.to(tl.int64) * SK0
-                    + offs_p[:, None] * SK1
-                    + dims[None, :] * SK3,
-                    mask=live[:, None],
-                    other=0,
+                key_ptr = tl.make_block_ptr(
+                    base=K + physical.to(tl.int64) * SK0,
+                    shape=(PAGE, 128),
+                    strides=(SK1, SK3),
+                    offsets=((tile % tiles_per_page) * BLOCK_N, 0),
+                    block_shape=(BLOCK_N, 128),
+                    order=(1, 0),
                 )
+                keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
                 if WITH_SCALE:
                     ks = tl.load(
                         KS + physical * SKS0 + offs_p * SKS1,
