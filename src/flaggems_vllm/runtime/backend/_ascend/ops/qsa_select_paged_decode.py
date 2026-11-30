@@ -56,16 +56,16 @@ from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK, _get_logi
 from flaggems_vllm.runtime import torch_device_fn
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
 
-try:
-    from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
-        _TLE_IMPORT_OK,
-    )
-    from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
-        top_k_per_row_decode as _tle_top_k_per_row_decode,
-    )
-except Exception:  # pragma: no cover - depends on the installed FlagTree
-    _TLE_IMPORT_OK = False
-    _tle_top_k_per_row_decode = None
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    _TLE_IMPORT_OK,
+)
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    _top_k_per_row_prefill as _tle_top_k_with_ranges,
+)
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
+    top_k_per_row_decode as _tle_top_k_per_row_decode,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +80,21 @@ _SCORE_PAD_HEADS = 16  # tl.dot minimum M
 _FILL_BLOCK = 1024
 
 _TOPK_WS_CACHE: dict = {}
+_ROW_STARTS_CACHE: dict = {}
+
+
+def _get_row_starts(device, rows: int) -> torch.Tensor:
+    """Cached all-zero row starts for the TLE range entry.
+
+    QSA's per-row range is ``[0, visible_blocks[row])``, so the TLE decode
+    path does not need its ranges kernel when the row starts are all zero.
+    """
+    key = (device, rows)
+    buf = _ROW_STARTS_CACHE.get(key)
+    if buf is None:
+        buf = torch.zeros((rows,), dtype=torch.int32, device=device)
+        _ROW_STARTS_CACHE[key] = buf
+    return buf
 
 
 @lru_cache(maxsize=None)
@@ -169,16 +184,31 @@ def _select_topk(
         and _tle_topk_safe(columns)
     ):
         try:
-            _tle_top_k_per_row_decode(
-                logits,
-                1,
-                visible_blocks,
-                block_indices,
-                rows,
-                logits.stride(0),
-                logits.stride(1),
-                block_topk,
-            )
+            if _tle_top_k_with_ranges is not None:
+                # row i covers [0, visible_blocks[i]): hand the ranges to the
+                # prefill pipeline directly and skip the decode ranges kernel
+                # (and its two temporaries) entirely.
+                _tle_top_k_with_ranges(
+                    logits,
+                    _get_row_starts(logits.device, rows),
+                    visible_blocks,
+                    block_indices,
+                    rows,
+                    logits.stride(0),
+                    logits.stride(1),
+                    block_topk,
+                )
+            else:
+                _tle_top_k_per_row_decode(
+                    logits,
+                    1,
+                    visible_blocks,
+                    block_indices,
+                    rows,
+                    logits.stride(0),
+                    logits.stride(1),
+                    block_topk,
+                )
             return
         except Exception as exc:
             # route-specific compile failure (e.g. rowsort UB overflow):
