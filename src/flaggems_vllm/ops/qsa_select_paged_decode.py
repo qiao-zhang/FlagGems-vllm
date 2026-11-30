@@ -40,17 +40,41 @@ _SMALL_POOL_MAX_BLOCKS = 1000
 
 _LOGITS_CACHE: dict = {}
 _LOGITS_CACHE_MAX = 64
+_LOGITS_CACHE_BYTES = 512 << 20
 
 
-def _get_logits(rows: int, columns: int, device) -> torch.Tensor:
-    key = (rows, columns, device)
-    buf = _LOGITS_CACHE.get(key)
-    if buf is None:
-        if len(_LOGITS_CACHE) >= _LOGITS_CACHE_MAX:
+def _row_bucket(rows: int) -> int:
+    """Round ``rows`` up to a power of two for stable scratch caching.
+
+    Serving batch sizes move every step; an exact-row key would allocate a
+    fresh buffer (and eventually clear the whole cache) on nearly every step.
+    """
+    return 1 << (max(1, rows) - 1).bit_length()
+
+
+def _get_logits(rows: int, columns: int, device, slack: int = 0) -> torch.Tensor:
+    """Cached fp32 logits buffer ``[rows, columns]`` (row stride ``columns``).
+
+    The cache keys on the power-of-two row bucket and a byte budget, so a
+    varying batch size reuses one allocation instead of thrashing.  ``slack >
+    0`` keeps that many extra elements after the last bucket row in the
+    storage (the returned view still has ``rows * columns`` elements); the
+    Ascend seg-sort top-k uses it to read the tail rows in place instead of
+    copying them into a pad buffer.
+    """
+    bucket = _row_bucket(rows)
+    key = (bucket, columns, slack, device)
+    flat = _LOGITS_CACHE.get(key)
+    if flat is None:
+        nbytes = (bucket * columns + slack) * 4
+        held = sum(t.numel() * t.element_size() for t in _LOGITS_CACHE.values())
+        if len(_LOGITS_CACHE) >= _LOGITS_CACHE_MAX or (
+            _LOGITS_CACHE and held + nbytes > _LOGITS_CACHE_BYTES
+        ):
             _LOGITS_CACHE.clear()
-        buf = torch.empty((rows, columns), dtype=torch.float32, device=device)
-        _LOGITS_CACHE[key] = buf
-    return buf
+        flat = torch.empty(bucket * columns + slack, dtype=torch.float32, device=device)
+        _LOGITS_CACHE[key] = flat
+    return flat[: rows * columns].view(rows, columns)
 
 
 def _pick_score_plan(num_blocks: int, num_requests: int):

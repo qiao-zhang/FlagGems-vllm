@@ -33,14 +33,16 @@ whose visible columns all fit ``block_topk`` skip scoring entirely, and
 visible) + -1 without any score).  Shapes that cannot use the dot path
 (heads > 16 or non-pow2 head_dim) raise NotImplementedError.
 Top-k dispatches between two backends when the flagtree build provides the
-TLE custom ops (e.g. flagtree 0.7.1a1 + bishengir 1.2.0 via PATH): the
-``top_k_per_row_prefill`` pipeline (``visible_blocks`` as row ends, so the
-decode ranges kernel is skipped) up to 64 rows, and the
-Ascend ``persistent_topk`` beyond.  The shared pipeline routes to the
-seg-sort fast path for that whole window (3 launches) and measures 1.4-1.5x
-``persistent_topk`` at 64/128/256/512 rows (0.076/0.127/0.236/0.453 vs
-0.113/0.193/0.345/0.642 ms on 910B, columns=16896, k=512, identical sets);
-above it seg-sort is unavailable and persistent_topk's radix route wins.
+TLE custom ops (e.g. flagtree 0.7.1a1 + bishengir 1.2.0 via PATH): the shared
+``top_k_per_row_prefill`` pipeline (``visible_blocks`` handed in as row ends,
+so the decode ranges kernel is skipped) up to ``_TLE_TOPK_MAX_ROWS`` = 64
+rows, and the Ascend ``persistent_topk`` beyond.  Inside that window the
+shared pipeline routes to its seg-sort fast path (3 launches incl. its pad
+kernel) and measures 1.4-1.5x ``persistent_topk`` at 64 rows (0.076 vs
+0.113 ms on 910B, columns=16896, k=512, identical sets); above 64 rows its
+routing switches to the ~11-launch threshold pipeline, which is why this
+module hands wider batches to persistent_topk instead.  The split is a QSA
+choice: ``top_k_per_row_prefill`` itself is unmodified.
 Without TLE custom ops everything uses persistent_topk's radix-histogram
 route (~300us/row).  The TLE path serves decode_query_len == 1 only; longer
 speculative queries stay on persistent_topk.
@@ -67,7 +69,6 @@ from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
     top_k_per_row_decode as _tle_top_k_per_row_decode,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -156,13 +157,11 @@ _TLE_TOPK_BAD_VOCAB: set = set()  # per-vocab compile failures (UB overflow)
 _TLE_TOPK_SEG = 4096
 
 # Rows split between the two topk backends (measured on 910B,
-# columns=16896, k=512).  ``top_k_per_row_prefill`` hands the visibility
-# straight to the prefill pipeline, which now routes to seg-sort for
-# 64 rows (3 launches) and beats persistent_topk by
-# 1.4-1.5x at 64/128/256/512 rows (0.076/0.127/0.236/0.453 vs
-# 0.113/0.193/0.345/0.642 ms, identical sets).  Past that window seg-sort is
-# unavailable (threshold pipeline, ~11 launches), so persistent_topk takes
-# over.
+# columns=16896, k=512).  The shared top_k_per_row_prefill pipeline routes to
+# seg-sort only for <= 64 rows (its upstream window); beyond that it would use
+# the ~11-launch threshold pipeline, so QSA hands wider batches to
+# persistent_topk instead.  Both branches are unmodified shared operators;
+# this constant is QSA's own dispatch policy.
 _TLE_TOPK_MAX_ROWS = 64
 
 
@@ -526,7 +525,13 @@ def qsa_select_paged_decode(
                 BLOCK=_FILL_BLOCK,
             )
             return
-        logits = _get_logits(rows, columns, q.device)
+        # No tail slack: the shared top-k always runs its pad kernel.
+        logits = _get_logits(
+            rows,
+            columns,
+            q.device,
+            slack=0,
+        )
         # One dot per page when a page fits a single BLOCK_N (page_size 192 ->
         # BLOCK_N 256); wider pages keep the tile loop inside the page body.
         block_n = min(
