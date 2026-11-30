@@ -101,13 +101,13 @@ def _score_block_n(q, cache, table, width):
     return 256 if eligible else 32
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS", "REQUESTS"])
 def _request_owners(
     Starts,
     Owners,
     STRIDE: tl.constexpr,
-    ROWS: tl.constexpr,
-    REQUESTS: tl.constexpr,
+    ROWS,
+    REQUESTS,
     BLOCK: tl.constexpr,
 ):
     rows = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -152,7 +152,7 @@ def _build_owners(q, table, starts):
     return owners
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS", "WIDTH", "OFFSET"])
 def _paged_score_910b(
     Q,
     K,
@@ -177,9 +177,9 @@ def _paged_score_910b(
     SKS1: tl.constexpr,
     HEADS: tl.constexpr,
     PAGE: tl.constexpr,
-    WIDTH: tl.constexpr,
-    OFFSET: tl.constexpr,
-    ROWS: tl.constexpr,
+    WIDTH,
+    OFFSET,
+    ROWS,
     BLOCK_N: tl.constexpr,
     BLOCK_H: tl.constexpr,
     WITH_SCALE: tl.constexpr,
@@ -286,7 +286,7 @@ def _relu_dot_scaled(qh, kt, qs):
     return prod * qs[:, None]
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS", "WIDTH"])
 def _paged_score_group_910b(
     Q,
     K,
@@ -313,8 +313,8 @@ def _paged_score_group_910b(
     START_STRIDE: tl.constexpr,
     HEADS: tl.constexpr,
     PAGE: tl.constexpr,
-    WIDTH: tl.constexpr,
-    ROWS: tl.constexpr,
+    WIDTH,
+    ROWS,
     BLOCK_N: tl.constexpr,
     BLOCK_H: tl.constexpr,
     GROUP_ROWS: tl.constexpr,
