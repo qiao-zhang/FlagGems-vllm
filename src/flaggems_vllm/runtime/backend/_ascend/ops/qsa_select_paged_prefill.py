@@ -73,7 +73,7 @@ def _score_block_n(q, cache, table, width):
         and 4096 <= width <= 25600
         and _is_910b(index)
     )
-    return 128 if eligible else 32
+    return 256 if eligible else 32
 
 
 @triton.jit
@@ -137,63 +137,74 @@ def _paged_score_910b(
     OFFSET: tl.constexpr,
     ROWS: tl.constexpr,
     BLOCK_N: tl.constexpr,
+    BLOCK_H: tl.constexpr,
     WITH_SCALE: tl.constexpr,
 ):
-    tiles: tl.constexpr = triton.cdiv(WIDTH, BLOCK_N)
+    """Page-aligned cube score: a work item is one (row, page tile).
+
+    ``BLOCK_N`` covers a whole page when ``PAGE <= BLOCK_N`` (192 -> 256), so
+    the physical page is a scalar and the K load stays affine; a 128-column
+    tile straddles two pages and forces a per-lane gather.  The row loop keeps
+    q/visible/request outside the tile loop, so they are read once per row
+    instead of once per tile (a 16k-wide row has ~88 pages).  The tile loop is
+    split across ``num_programs(1)`` so a one-row batch still fills the cube
+    cores, and each row walks only the pages inside its own visibility.
+    HEADS is padded to ``BLOCK_H`` (16/32/64) and the transposed dot reduces
+    along axis 0 -- the fast direction on Ascend.  Padded heads are zero in q,
+    so their relu rows stay zero and add nothing.  Only the visible columns are
+    written; every consumer here is length-aware.
+    """
+    tiles_per_page: tl.constexpr = triton.cdiv(PAGE, BLOCK_N)
     dims = tl.arange(0, 128)
-    lanes = tl.arange(0, 16)
-    # Limit launched programs; each program processes independent work tiles.
-    for work in range(tl.program_id(0), ROWS * tiles, tl.num_programs(0)):
-        local_row = work // tiles
+    heads = tl.arange(0, BLOCK_H)
+    offs = tl.arange(0, BLOCK_N)
+    lane_tile = tl.program_id(1)
+    for local_row in range(tl.program_id(0), ROWS, tl.num_programs(0)):
         row = local_row + OFFSET
-        columns = (work % tiles) * BLOCK_N + tl.arange(0, BLOCK_N)
         request = tl.load(Owners + row)
         visible = tl.load(Visible + row)
-        live = (columns < WIDTH) & (columns < visible)
-        physical = tl.load(
-            Table + request * ST0 + (columns // PAGE) * ST1,
-            mask=live,
+        query = tl.load(
+            Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :] * SQ2,
+            mask=heads[:, None] < HEADS,
             other=0,
         )
-        keys = tl.load(
-            K
-            + physical[:, None].to(tl.int64) * SK0
-            + (columns % PAGE)[:, None] * SK1
-            + dims[None, :] * SK3,
-            mask=live[:, None],
-            other=0,
-        )
-        scores = tl.full((BLOCK_N,), 0.0, tl.float32)
-        # All dot dimensions are multiples of 16; only real heads contribute.
-        for group in tl.static_range(triton.cdiv(HEADS, 16)):
-            heads = group * 16 + lanes
-            query = tl.load(
-                Q + row * SQ0 + heads[None, :] * SQ1 + dims[:, None] * SQ2,
-                mask=heads[None, :] < HEADS,
+        if WITH_SCALE:
+            qs = tl.load(QS + row * SQS0 + heads, mask=heads < HEADS, other=0.0).to(
+                tl.float32
+            )
+        # Row-bounded page loop: pages past ``visible`` are dead work (masked
+        # dots still execute), so underfilled rows skip them entirely.
+        # Clamp by WIDTH so a violating ``visible`` cannot walk past the table.
+        row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
+        for tile in range(lane_tile, row_tiles, tl.num_programs(1)):
+            page = tile // tiles_per_page
+            offs_p = (tile % tiles_per_page) * BLOCK_N + offs
+            columns = page * PAGE + offs_p
+            live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
+            physical = tl.load(Table + request * ST0 + page * ST1)
+            keys = tl.load(
+                K
+                + physical.to(tl.int64) * SK0
+                + offs_p[:, None] * SK1
+                + dims[None, :] * SK3,
+                mask=live[:, None],
                 other=0,
             )
             if WITH_SCALE:
-                # int8 dots to int32 (exact), then CANN's per-token-head and
-                # per-column dequant scales are applied in fp32.
-                qs = tl.load(QS + row * SQS0 + heads, mask=heads < HEADS, other=0.0).to(
-                    tl.float32
-                )
                 ks = tl.load(
-                    KS + physical * SKS0 + (columns % PAGE) * SKS1,
+                    KS + physical * SKS0 + offs_p * SKS1,
                     mask=live,
                     other=0.0,
                 ).to(tl.float32)
-                dot = tl.dot(keys, query, out_dtype=tl.int32).to(tl.float32)
-                dot = dot * qs[None, :] * ks[:, None]
+                prod = tl.dot(query, tl.trans(keys), out_dtype=tl.int32).to(tl.float32)
+                prod = prod * qs[:, None] * ks[None, :]
             else:
-                dot = tl.dot(keys, query, out_dtype=tl.float32)
-            positive = tl.where(heads[None, :] < HEADS, tl.maximum(dot, 0.0), 0.0)
-            scores += tl.sum(positive, axis=1)
-        tl.store(
-            Out + local_row * SO0 + columns * SO1,
-            tl.where(live, scores, -float("inf")),
-            mask=columns < WIDTH,
-        )
+                prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
+            tl.store(
+                Out + local_row * SO0 + columns * SO1,
+                tl.sum(tl.maximum(prod, 0.0), axis=0),
+                mask=live,
+            )
 
 
 def _score(
@@ -255,12 +266,15 @@ def _score(
         owners = _build_owners(q, table, starts)
     # Other layouts and workloads retain the conservative tile.
     block_n = _score_block_n(q, cache, table, width)
+    block_h = max(16, triton.next_power_of_2(q.shape[1]))
     if programs is None:
         index = q.device.index
         if index is None:
             index = torch.npu.current_device()
         programs = _score_programs(index)
-    grid = (min(programs, rows * triton.cdiv(width, block_n)),)
+    # Row-parallel grid plus a split of the page loop when rows < programs.
+    grid0 = min(programs, rows)
+    grid = (grid0, max(1, programs // grid0))
     with_scale = q_scale is not None
     _paged_score_910b[grid](
         q,
@@ -286,6 +300,7 @@ def _score(
         OFFSET=offset,
         ROWS=rows,
         BLOCK_N=block_n,
+        BLOCK_H=block_h,
         WITH_SCALE=with_scale,
         num_warps=4,
     )
