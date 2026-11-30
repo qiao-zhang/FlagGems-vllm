@@ -319,6 +319,7 @@ def _qsa_mqa_paged_score_page_kernel(
     offs = tl.arange(0, BLOCK_N)
     page_stride = tl.num_programs(1)
     lane_page = tl.program_id(1)
+    inv_score_divisor = 1.0 / score_divisor
     for row in range(tl.program_id(0), num_rows, tl.num_programs(0)):
         visible = tl.load(visible_blocks_ptr + row)
         # Rows whose visible columns all fit in block_topk are selected
@@ -381,19 +382,22 @@ def _qsa_mqa_paged_score_page_kernel(
                         mask=offs_p < PAGE_SIZE,
                         other=0.0,
                     ).to(tl.float32)
-                    prod = (
-                        tl.dot(qt, tl.trans(keys), out_dtype=tl.int32).to(tl.float32)
-                        * qs[:, None]
-                        * ks[None, :]
-                    )
+                    # relu on the exact int32 dot: both dequant scales are
+                    # positive, so relu(qs*ks*dot) == qs*ks*relu(dot).  Applying
+                    # q_scale per head and k_scale once per column saves one
+                    # [PAD_HEADS, BLOCK_N] fp32 multiply per page.
+                    prod = tl.maximum(
+                        tl.dot(qt, tl.trans(keys), out_dtype=tl.int32), 0
+                    ).to(tl.float32)
+                    score = tl.sum(prod * qs[:, None], axis=0) * ks
                 else:
                     prod = tl.dot(qt, tl.trans(keys), out_dtype=tl.float32)
+                    score = tl.sum(tl.maximum(prod, 0.0), axis=0)
                 # Padded q rows are exactly zero -> their dot rows are zero and
                 # relu keeps them zero; no head mask needed on the output.
-                score = tl.sum(tl.maximum(prod, 0.0), axis=0)
                 tl.store(
                     logits_ptr + row * stride_logits_row + cols,
-                    score / score_divisor,
+                    score * inv_score_divisor,
                     mask=live,
                 )
 
