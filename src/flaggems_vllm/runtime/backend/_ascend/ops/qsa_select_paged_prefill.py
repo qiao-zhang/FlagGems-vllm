@@ -33,6 +33,25 @@ from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _top_k_per_row_prefill as _tle_top_k_with_ranges,
 )
 
+# Row window in which the shared pipeline still picks its 2-launch seg-sort
+# route (the upstream constant).  Wider batches keep 11-launch threshold
+# routing there, so QSA hands them to persistent_topk instead — 2-3 launches
+# at a small device cost, without touching the shared operator.
+_QSA_SEGSORT_ROWS = 64
+
+
+def _qsa_segsort_exact(columns: int) -> bool:
+    """Whether the shared seg-sort geometry is exact for this width.
+
+    The upstream route cuts 2048-wide segments up to 8*2048 columns and
+    4096-wide beyond, and its 8-way merge drops part of the last way, so
+    widths that land on exactly 8 segments (16384, 32768) must not use it.
+    """
+    if columns > 32768:
+        return False
+    seg_len = 2048 if columns <= 8 * 2048 else 4096
+    return triton.cdiv(columns, seg_len) <= 7
+
 
 # Score-kernel launch knobs (A/B'd on 910B, see docs §14).  Unrolling the page
 # loop by 4 lets the compiler interleave the next page's DMA with the current
@@ -128,7 +147,7 @@ _LOGITS_CACHE_OK = os.environ.get("VLLM_QSA_NO_LOGITS_CACHE", "") == ""
 
 
 def _get_logits(rows, width, device, slack):
-    """Reusable fp32 logits workspace with the segsort tail slack."""
+    """Reusable fp32 logits workspace (``slack`` reserved for tail aliasing)."""
     if not _LOGITS_CACHE_OK:
         return torch.empty(rows * width + slack, device=device, dtype=torch.float32)
     bucket = 1 << max(0, (rows - 1).bit_length())
@@ -792,9 +811,13 @@ def qsa_select_paged_prefill(
         # the visibility counts as row ends (same trick as the decode op).
         row_starts = _get_row_starts(q.device, chunk_rows) if _TLE_TOPK_OK else None
         workspace = (
-            None
-            if _TLE_TOPK_OK
-            else torch.empty((1024 * 1024,), device=q.device, dtype=torch.uint8)
+            torch.empty((1024 * 1024,), device=q.device, dtype=torch.uint8)
+            if (
+                not _TLE_TOPK_OK
+                or rows > _QSA_SEGSORT_ROWS
+                or not _qsa_segsort_exact(width)
+            )
+            else None
         )
         for first in range(0, rows, chunk_rows):
             count = min(chunk_rows, rows - first)
@@ -815,7 +838,11 @@ def qsa_select_paged_prefill(
                 identity_owners=identity_owners,
                 max_query_len=max_query_len,
             )
-            if _TLE_TOPK_OK:
+            if (
+                _TLE_TOPK_OK
+                and count <= _QSA_SEGSORT_ROWS
+                and _qsa_segsort_exact(width)
+            ):
                 _tle_top_k_with_ranges(
                     chunk,
                     row_starts[:count],
