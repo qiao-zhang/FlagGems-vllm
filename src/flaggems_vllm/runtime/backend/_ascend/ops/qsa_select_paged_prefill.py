@@ -140,6 +140,13 @@ def _request_owners(
 
 
 _ROW_STARTS_CACHE: dict = {}
+_TOPK_WS_CACHE: dict = {}
+# persistent_topk's radix route splits the batch by workspace capacity and does
+# not offset later batches, so every row passed to one call must fit in one
+# batch: 20480 B/row (its 4264 int32 slots rounded up).  Cap the workspace so a
+# huge batch splits into more chunks instead of allocating unbounded memory.
+_TOPK_WS_BYTES_PER_ROW = 20480
+_TOPK_WS_MAX_BYTES = 128 * 1024 * 1024
 _LOGITS_CACHE: dict = {}
 # 512 MiB of cached fp32 logits, bucketed by power-of-two row count so a step
 # change in chunk_rows reuses the buffer instead of re-allocating.
@@ -161,6 +168,17 @@ def _get_logits(rows, width, device, slack):
             _LOGITS_CACHE.clear()
         buf = torch.empty(size, device=device, dtype=torch.float32)
         _LOGITS_CACHE[key] = buf
+    return buf
+
+
+def _get_topk_workspace(device, rows: int) -> torch.Tensor:
+    """Cached persistent_topk workspace sized for one radix batch."""
+    key = (device, rows)
+    buf = _TOPK_WS_CACHE.get(key)
+    if buf is None:
+        size = max(1024 * 1024, rows * _TOPK_WS_BYTES_PER_ROW)
+        buf = torch.empty((size,), dtype=torch.uint8, device=device)
+        _TOPK_WS_CACHE[key] = buf
     return buf
 
 
@@ -388,11 +406,15 @@ def _paged_score_group_910b(
     rows_h = tl.arange(0, GROUP_ROWS)
     offs = tl.arange(0, BLOCK_N)
     lane_tile = tl.program_id(1)
+    # Packed q/visible/output are zero-based; query_start_loc may start above
+    # zero, so rebase every request onto the first entry (the per-row kernel
+    # gets the same rebase from _request_owners).
+    row_base = tl.load(Starts).to(tl.int32)
     for request in range(tl.program_id(0), NUM_REQUESTS, tl.num_programs(0)):
         # int32 keeps the row arithmetic and the store addresses narrow; the
         # caller guarantees packed rows fit (they index an int32 logits buffer).
-        start = tl.load(Starts + request * START_STRIDE).to(tl.int32)
-        end = tl.load(Starts + (request + 1) * START_STRIDE).to(tl.int32)
+        start = tl.load(Starts + request * START_STRIDE).to(tl.int32) - row_base
+        end = tl.load(Starts + (request + 1) * START_STRIDE).to(tl.int32) - row_base
         lo = tl.maximum(start, 0)
         hi = tl.minimum(end, ROWS)
         full = (hi - lo) // GROUP_ROWS
@@ -801,6 +823,9 @@ def qsa_select_paged_prefill(
     # One chunk unless the FP32 logits would exceed the workspace budget; the
     # old 16/32-row cap turned a 512-row batch into ~80 launches.
     chunk_rows = min(rows, max(1, budget_mb * 1024 * 1024 // (width * 4)))
+    # Keep one persistent_topk call inside a single radix batch (see
+    # _TOPK_WS_BYTES_PER_ROW); larger batches just make more chunks.
+    chunk_rows = min(chunk_rows, max(1, _TOPK_WS_MAX_BYTES // _TOPK_WS_BYTES_PER_ROW))
     # Packed queries with exactly one row per request: owner(row) == row, so
     # the owners kernel and its buffer are skipped entirely.
     identity_owners = max_query_len == 1 and page_table.shape[0] == rows
@@ -817,7 +842,7 @@ def qsa_select_paged_prefill(
         # the visibility counts as row ends (same trick as the decode op).
         row_starts = _get_row_starts(q.device, chunk_rows) if _TLE_TOPK_OK else None
         workspace = (
-            torch.empty((1024 * 1024,), device=q.device, dtype=torch.uint8)
+            _get_topk_workspace(q.device, chunk_rows)
             if (
                 not _TLE_TOPK_OK
                 or rows > _QSA_SEGSORT_ROWS
