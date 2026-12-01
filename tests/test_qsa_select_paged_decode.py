@@ -492,6 +492,50 @@ def test_qsa_select_paged_decode_page_tail(num_blocks, dtype):
 
 
 @pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_page_split_grid(monkeypatch):
+    """Page lanes may only change the schedule, never the selection.
+
+    With 32 rows the 20-core grid runs 4 page lanes per row while the 40-core
+    grid collapses to one lane; both must return the same indices.
+    """
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
+    )
+    base = list(
+        make_inputs(
+            32,
+            1,
+            4,
+            88,
+            2048,
+            4,
+            torch.bfloat16,
+            seed=202,
+            min_visible=1024,
+            page_size=192,
+            num_blocks=2712,
+        )
+    )
+    results = []
+    last_args = None
+    for cores in (20, 40):
+        monkeypatch.setattr(mod, "_score_programs", lambda _idx, c=cores: c)
+        args = list(base)
+        args[7] = torch.full_like(base[7], -1)
+        qsa_select_paged_decode(*args)
+        results.append(torch.sort(args[7].long(), dim=1).values.cpu())
+        last_args = args
+
+    utils.gems_assert_equal(
+        utils.to_reference(results[0]), utils.to_reference(results[1])
+    )
+    scores = reference_scores(last_args)
+    assert_score_capture(last_args[7], scores, 512, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
 def test_qsa_select_paged_decode_underfilled_rows():
     # Production short-context case (vllm reference semantics): rows whose
     # visible column count is below block_topk must select ALL visible

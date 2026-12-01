@@ -295,7 +295,10 @@ def _qsa_mqa_paged_score_page_kernel(
     Row-level parallelism is ``grid[0] = min(rows, cores)``; when the batch
     is smaller than the cube core count the page loop is additionally split
     across ``grid[1] = cores // grid[0]`` programs, so a 1-row decode still
-    uses the whole device.
+    uses the whole device.  Wide bf16 batches add four page lanes per row
+    (``grid[1] = 4``): the rows' ``visible`` counts differ by up to 2x, and
+    splitting every row's page stream keeps the cube/DMA pipes busy instead
+    of ending on the unluckiest row.
 
     The 4 indexer heads are zero-padded to PAD_HEADS (tl.dot minimum M);
     padded heads contribute zero score.  int8 (WITH_SCALE) dots natively to
@@ -558,6 +561,12 @@ def qsa_select_paged_decode(
         cores = _score_programs(q.device.index)
         grid0 = min(rows, cores)
         grid1 = max(1, cores // grid0)
+        # Wide-batch bf16: extra page lanes keep more 64 KiB K DMA in flight
+        # and flatten the per-row ``visible`` spread (measured -6~8% at
+        # 256+ rows on 910B).  The 32 KiB int8 tile is neutral there, so it
+        # keeps the plain one-lane grid.
+        if rows >= cores and not is_int8:
+            grid1 = 4
         grid = (grid0, grid1)
         _qsa_mqa_paged_score_page_kernel[grid](
             q,
