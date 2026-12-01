@@ -458,6 +458,39 @@ def test_qsa_select_paged_decode_strict_sets_int8(shape):
     )
 
 
+@pytest.mark.parametrize("num_blocks", (1, 2, 3))
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.int8))
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_page_tail(num_blocks, dtype):
+    """Interior-page K tile (no mask) must not change the selection.
+
+    ``num_blocks`` of 2-3 keeps the page table on/near the last physical page,
+    so the unmasked interior K tile and the masked last-page path both run;
+    ``num_blocks=1`` disables the unmasked path via the host guard.  Repeated
+    physical pages create exact score ties, so the check is the tie-robust
+    capture ratio rather than exact index-set equality.
+    """
+    args = make_inputs(
+        8,
+        1,
+        4,
+        88,
+        2048,
+        4,
+        dtype,
+        seed=101,
+        min_visible=1024,
+        page_size=192,
+        num_blocks=num_blocks,
+    )
+    qsa_select_paged_decode(*args)
+
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    scores = reference_scores(args)
+    assert_score_capture(block_indices, scores, 512, min_ratio=1 - 1e-4)
+
+
 @pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
 def test_qsa_select_paged_decode_underfilled_rows():
     # Production short-context case (vllm reference semantics): rows whose

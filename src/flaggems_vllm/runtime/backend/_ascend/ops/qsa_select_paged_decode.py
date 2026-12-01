@@ -276,6 +276,7 @@ def _qsa_mqa_paged_score_page_kernel(
     BLOCK_D: tl.constexpr,
     WITH_SCALE: tl.constexpr,
     UNROLL: tl.constexpr,
+    INTERIOR_UNMASKED: tl.constexpr,
 ) -> None:
     """Cube score kernel, two-level persistent loop (row outer, page inner).
 
@@ -354,14 +355,33 @@ def _qsa_mqa_paged_score_page_kernel(
                 safe_page = tl.minimum(tl.maximum(physical_page, 0), num_pages - 1).to(
                     tl.int64
                 )
-                keys = tl.load(
+                k_ptrs = (
                     k_cache_ptr
                     + safe_page * stride_cache_block
                     + offs_p[:, None] * stride_cache_token
-                    + dims[None, :],
-                    mask=offs_p[:, None] < PAGE_SIZE,
-                    other=0.0,
+                    + dims[None, :]
                 )
+                if INTERIOR_UNMASKED:
+                    if physical_page < num_pages - 1:
+                        # Interior page: the whole BLOCK_N-row tile stays
+                        # inside the cache, so one unmasked single-descriptor
+                        # DMA is enough.  The columns past PAGE_SIZE are
+                        # dropped by ``live`` (and page_size <= BLOCK_N keeps
+                        # them inside the next physical page or the tile's own
+                        # slack), so they never reach the logits.
+                        keys = tl.load(k_ptrs)
+                    else:
+                        keys = tl.load(
+                            k_ptrs,
+                            mask=offs_p[:, None] < PAGE_SIZE,
+                            other=0.0,
+                        )
+                else:
+                    keys = tl.load(
+                        k_ptrs,
+                        mask=offs_p[:, None] < PAGE_SIZE,
+                        other=0.0,
+                    )
                 if WITH_SCALE:
                     ks = tl.load(
                         k_scale_ptr + safe_page * stride_kscale_block + offs_p,
@@ -569,6 +589,7 @@ def qsa_select_paged_decode(
             BLOCK_D=block_d,
             WITH_SCALE=is_int8,
             UNROLL=_SCORE_UNROLL,
+            INTERIOR_UNMASKED=(k_cache.shape[0] >= 2) and not is_int8,
             num_warps=_SCORE_NUM_WARPS,
         )
         _select_topk(
