@@ -56,6 +56,7 @@ from functools import lru_cache
 import torch
 import triton
 import triton.language as tl
+import triton.language.extra.cann.libdevice as libdevice
 
 from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK, _get_logits
 from flaggems_vllm.runtime import torch_device_fn
@@ -392,7 +393,13 @@ def _qsa_mqa_paged_score_page_kernel(
                     score = tl.sum(prod * qs[:, None], axis=0) * ks
                 else:
                     prod = tl.dot(qt, tl.trans(keys), out_dtype=tl.float32)
-                    score = tl.sum(tl.maximum(prod, 0.0), axis=0)
+                    # ``libdevice.relu`` lowers to a library call that the
+                    # backend folds into the L0C exit fixpipe ``pre_relu``
+                    # (hivm-inline-fixpipe), so the relu costs nothing extra.
+                    # ``tl.maximum(x, 0.0)`` cannot: it lowers to
+                    # maxnumf -> vmax + vcmp/vsel NaN fixup, three vector ops
+                    # per page that also block the fixpipe fusion.
+                    score = tl.sum(libdevice.relu(prod), axis=0)
                 # Padded q rows are exactly zero -> their dot rows are zero and
                 # relu keeps them zero; no head mask needed on the output.
                 tl.store(

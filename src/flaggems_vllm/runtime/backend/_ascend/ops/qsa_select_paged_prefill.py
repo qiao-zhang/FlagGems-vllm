@@ -20,6 +20,7 @@ from functools import lru_cache
 import torch
 import triton
 import triton.language as tl
+import triton.language.extra.cann.libdevice as libdevice
 
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
 from flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode import (
@@ -302,15 +303,20 @@ def _paged_score_910b(
                 prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
             tl.store(
                 Out + local_row * SO0 + columns * SO1,
-                tl.sum(tl.maximum(prod, 0.0), axis=0),
+                tl.sum(libdevice.relu(prod), axis=0),
                 mask=live,
             )
 
 
 @triton.jit
 def _relu_dot(qh, kt):
-    """Per-head score tile: relu(qh @ k^T); the caller sums the four heads."""
-    return tl.maximum(tl.dot(qh, kt, out_dtype=tl.float32), 0.0)
+    """Per-head score tile: relu(qh @ k^T); the caller sums the four heads.
+
+    ``libdevice.relu`` (not ``tl.maximum(x, 0.0)``) lets the backend fold the
+    relu into the L0C exit fixpipe ``pre_relu`` attribute, removing the
+    vmax+vcmp/vsel NaN-fixup vector ops from the score epilogue.
+    """
+    return libdevice.relu(tl.dot(qh, kt, out_dtype=tl.float32))
 
 
 @triton.jit
@@ -500,7 +506,7 @@ def _paged_score_group_910b(
                     prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
                 tl.store(
                     Out + row * SO0 + columns * SO1,
-                    tl.sum(tl.maximum(prod, 0.0), axis=0),
+                    tl.sum(libdevice.relu(prod), axis=0),
                     mask=live,
                 )
 
