@@ -67,9 +67,6 @@ from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _top_k_per_row_prefill as _tle_top_k_with_ranges,
 )
-from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
-    top_k_per_row_decode as _tle_top_k_per_row_decode,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -192,31 +189,19 @@ def _select_topk(
         and _tle_topk_safe(columns)
     ):
         try:
-            if _tle_top_k_with_ranges is not None:
-                # row i covers [0, visible_blocks[i]): hand the ranges to the
-                # prefill pipeline directly and skip the decode ranges kernel
-                # (and its two temporaries) entirely.
-                _tle_top_k_with_ranges(
-                    logits,
-                    _get_row_starts(logits.device, rows),
-                    visible_blocks,
-                    block_indices,
-                    rows,
-                    logits.stride(0),
-                    logits.stride(1),
-                    block_topk,
-                )
-            else:
-                _tle_top_k_per_row_decode(
-                    logits,
-                    1,
-                    visible_blocks,
-                    block_indices,
-                    rows,
-                    logits.stride(0),
-                    logits.stride(1),
-                    block_topk,
-                )
+            # row i covers [0, visible_blocks[i]): hand the ranges to the
+            # prefill pipeline directly and skip the decode ranges kernel
+            # (and its two temporaries) entirely.
+            _tle_top_k_with_ranges(
+                logits,
+                _get_row_starts(logits.device, rows),
+                visible_blocks,
+                block_indices,
+                rows,
+                logits.stride(0),
+                logits.stride(1),
+                block_topk,
+            )
             return
         except Exception as exc:
             # route-specific compile failure (e.g. rowsort UB overflow):
