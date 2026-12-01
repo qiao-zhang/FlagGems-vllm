@@ -237,6 +237,7 @@ def _paged_score_910b(
     SKS1: tl.constexpr,
     HEADS: tl.constexpr,
     PAGE: tl.constexpr,
+    NUM_PAGES: tl.constexpr,
     WIDTH,
     OFFSET,
     ROWS,
@@ -295,13 +296,18 @@ def _paged_score_910b(
             page = tile // tiles_per_page
             offs_p = (tile % tiles_per_page) * BLOCK_N + offs
             columns = page * PAGE + offs_p
-            live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
             physical = tl.load(Table + request * ST0 + page * ST1)
+            # Hostile page_table entries must not read outside the cache.
+            # Clamp the physical page: a hostile/buggy page_table entry must not
+            # read outside the cache.  Invalid entries are out of contract, so
+            # their columns are simply overwritten by whatever page 0 holds.
+            safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
+            live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
             # Descriptor form: the page is one affine 2D block, and the 64 lanes
             # past PAGE are zero-filled by boundary_check instead of a mask, so
             # the scalar pipe does not build 256x128 addresses per page.
             key_ptr = tl.make_block_ptr(
-                base=K + physical.to(tl.int64) * SK0,
+                base=K + safe_physical.to(tl.int64) * SK0,
                 shape=(PAGE, 128),
                 strides=(SK1, SK3),
                 offsets=((tile % tiles_per_page) * BLOCK_N, 0),
@@ -311,19 +317,21 @@ def _paged_score_910b(
             keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
             if WITH_SCALE:
                 ks = tl.load(
-                    KS + physical * SKS0 + offs_p * SKS1,
+                    KS + safe_physical * SKS0 + offs_p * SKS1,
                     mask=live,
                     other=0.0,
                 ).to(tl.float32)
-                prod = tl.dot(query, tl.trans(keys), out_dtype=tl.int32).to(tl.float32)
-                prod = prod * qs[:, None] * ks[None, :]
+                # relu on the exact int32 dot, then q_scale per head; both
+                # dequant scales are positive so k_scale factors out of the
+                # head sum (same form as the decode and grouped kernels).
+                prod = tl.maximum(
+                    tl.dot(query, tl.trans(keys), out_dtype=tl.int32), 0
+                ).to(tl.float32)
+                score = tl.sum(prod * qs[:, None], axis=0) * ks
             else:
                 prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
-            tl.store(
-                Out + local_row * SO0 + columns * SO1,
-                tl.sum(libdevice.relu(prod), axis=0),
-                mask=live,
-            )
+                score = tl.sum(libdevice.relu(prod), axis=0)
+            tl.store(Out + local_row * SO0 + columns * SO1, score, mask=live)
 
 
 @triton.jit
@@ -378,6 +386,7 @@ def _paged_score_group_910b(
     START_STRIDE: tl.constexpr,
     HEADS: tl.constexpr,
     PAGE: tl.constexpr,
+    NUM_PAGES: tl.constexpr,
     WIDTH,
     ROWS,
     BLOCK_N: tl.constexpr,
@@ -447,10 +456,11 @@ def _paged_score_group_910b(
                 page = tile // tiles_per_page
                 offs_p = (tile % tiles_per_page) * BLOCK_N + offs
                 columns = page * PAGE + offs_p
-                live = (offs_p < PAGE) & (columns < WIDTH) & (columns < vmax)
                 physical = tl.load(Table + request * ST0 + page * ST1)
+                safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
+                live = (offs_p < PAGE) & (columns < WIDTH) & (columns < vmax)
                 key_ptr = tl.make_block_ptr(
-                    base=K + physical.to(tl.int64) * SK0,
+                    base=K + safe_physical.to(tl.int64) * SK0,
                     shape=(PAGE, 128),
                     strides=(SK1, SK3),
                     offsets=((tile % tiles_per_page) * BLOCK_N, 0),
@@ -461,7 +471,7 @@ def _paged_score_group_910b(
                 kt = tl.trans(keys)
                 if WITH_SCALE:
                     ks = tl.load(
-                        KS + physical * SKS0 + offs_p * SKS1,
+                        KS + safe_physical * SKS0 + offs_p * SKS1,
                         mask=live,
                         other=0.0,
                     ).to(tl.float32)
@@ -503,10 +513,11 @@ def _paged_score_group_910b(
                 page = tile // tiles_per_page
                 offs_p = (tile % tiles_per_page) * BLOCK_N + offs
                 columns = page * PAGE + offs_p
-                live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
                 physical = tl.load(Table + request * ST0 + page * ST1)
+                safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
+                live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
                 key_ptr = tl.make_block_ptr(
-                    base=K + physical.to(tl.int64) * SK0,
+                    base=K + safe_physical.to(tl.int64) * SK0,
                     shape=(PAGE, 128),
                     strides=(SK1, SK3),
                     offsets=((tile % tiles_per_page) * BLOCK_N, 0),
@@ -516,21 +527,18 @@ def _paged_score_group_910b(
                 keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
                 if WITH_SCALE:
                     ks = tl.load(
-                        KS + physical * SKS0 + offs_p * SKS1,
+                        KS + safe_physical * SKS0 + offs_p * SKS1,
                         mask=live,
                         other=0.0,
                     ).to(tl.float32)
-                    prod = tl.dot(query, tl.trans(keys), out_dtype=tl.int32).to(
-                        tl.float32
-                    )
-                    prod = prod * qs[:, None] * ks[None, :]
+                    prod = tl.maximum(
+                        tl.dot(query, tl.trans(keys), out_dtype=tl.int32), 0
+                    ).to(tl.float32)
+                    score = tl.sum(prod * qs[:, None], axis=0) * ks
                 else:
                     prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
-                tl.store(
-                    Out + row * SO0 + columns * SO1,
-                    tl.sum(libdevice.relu(prod), axis=0),
-                    mask=live,
-                )
+                    score = tl.sum(libdevice.relu(prod), axis=0)
+                tl.store(Out + row * SO0 + columns * SO1, score, mask=live)
 
 
 def _score(
@@ -640,6 +648,7 @@ def _score(
             START_STRIDE=starts.stride(0),
             HEADS=q.shape[1],
             PAGE=cache.shape[1],
+            NUM_PAGES=cache.shape[0],
             WIDTH=width,
             ROWS=rows,
             BLOCK_N=block_n,
@@ -674,6 +683,7 @@ def _score(
         k_scale.stride(1) if with_scale else 0,
         HEADS=q.shape[1],
         PAGE=cache.shape[1],
+        NUM_PAGES=cache.shape[0],
         WIDTH=width,
         OFFSET=offset,
         ROWS=rows,
