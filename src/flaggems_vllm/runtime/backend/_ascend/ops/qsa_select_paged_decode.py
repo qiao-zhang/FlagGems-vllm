@@ -559,7 +559,10 @@ def qsa_select_paged_decode(
             max(128, triton.next_power_of_2(k_cache.shape[1])),
         )
         tiles_per_page = triton.cdiv(k_cache.shape[1], block_n)
-        cores = _score_programs(q.device.index)
+        index = q.device.index
+        if index is None:
+            index = torch_device_fn.current_device()
+        cores = _score_programs(index)
         grid0 = min(rows, cores)
         grid1 = max(1, cores // grid0)
         # Wide-batch bf16: extra page lanes keep more 64 KiB K DMA in flight
