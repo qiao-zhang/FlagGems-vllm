@@ -779,8 +779,12 @@ def _psegmerge_seg_sort(
         seg = t % nsegs
         raw_len = tl.load(lengths_ptr + row)
         n_eff = tl.where(next_n > 1, raw_len - next_n + (row % next_n) + 1, raw_len)
-        if n_eff > TOPK:
-            seg_off = seg * SEG
+        seg_off = seg * SEG
+        # A segment that starts past the row's effective length holds only
+        # padding; the merge treats nv=0 as an empty stream, so skip the sort
+        # instead of sorting a whole tile of -inf.  (A partial segment must
+        # still be sorted: it can hold winners.)
+        if n_eff > TOPK and seg_off < n_eff:
             offs = seg_off + tl.arange(0, SEG)
             valid = offs < n_eff
             xv = tl.load(x_ptr + row * stride + offs, mask=valid, other=float("-inf"))
