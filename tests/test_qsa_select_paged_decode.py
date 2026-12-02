@@ -302,6 +302,33 @@ def test_qsa_select_paged_decode_accuracy(shape, topk_cfg, topk_path, monkeypatc
     assert_score_capture(block_indices, scores, block_topk, min_ratio=1 - 1e-4)
 
 
+@pytest.mark.skipif(device != "npu", reason="Ascend routing rule")
+@pytest.mark.parametrize(
+    "columns,safe",
+    [
+        (14336, True),
+        (14337, False),
+        (15360, False),
+        (16384, False),
+        (16385, True),
+        (16896, True),
+        (20480, True),
+        (28672, True),
+        (28673, False),
+        (32768, False),
+        (32769, False),
+    ],
+)
+def test_tle_topk_safe_geometry(columns, safe):
+    """Eight seg-sort segments overflow the shared merge's way count."""
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
+    )
+    assert mod._tle_topk_safe(columns) is safe
+
+
 @pytest.mark.parametrize(
     "shape",
     (
@@ -512,6 +539,29 @@ def test_qsa_select_paged_decode_small_page_cache(num_blocks):
         min_visible=1024,
         page_size=16,
         num_blocks=num_blocks,
+    )
+    qsa_select_paged_decode(*args)
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    assert_score_capture(block_indices, reference_scores(args), 512, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_eight_segment_width():
+    """columns=15360 is eight 2048-wide segments; the shared seg-sort merge
+    drops part of the last way, so this width must ride persistent_topk."""
+    args = make_inputs(
+        8,
+        1,
+        4,
+        80,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=406,
+        min_visible=4096,
+        page_size=192,
+        num_blocks=640,
     )
     qsa_select_paged_decode(*args)
     block_indices = args[7]

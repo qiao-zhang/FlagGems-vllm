@@ -150,12 +150,13 @@ _TLE_TOPK_BAD_VOCAB: set = set()  # per-vocab compile failures (UB overflow)
 # Probed failure zones of the TLE pipeline (flagtree 0.7.1a1 + bishengir
 # 1.2.0, tools/dbg_ascend_tle_topk_probe.py) — route around them until the
 # upstream op is fixed:
-#   * vocab an exact multiple of 4096 with >= 4 full segments (16384,
-#     32768): the segsort merge SILENTLY drops ~12% of the true top-k
+#   * eight seg-sort segments (one more than the second merge level can hold):
+#     the merge SILENTLY drops part of the last way
 #   * vocab > 32768: outside the probed scope
 #   * rowsort UB-overflows at vocab 5632-6144 (and possibly lower): those
 #     raise at compile time and are caught per-vocab into _TLE_TOPK_BAD_VOCAB
-_TLE_TOPK_SEG = 4096
+_TLE_TOPK_SEG_LEN = 2048  # upstream segment width up to 8 segments
+_TLE_TOPK_MAX_SEGS = 7
 
 # Rows split between the two topk backends (measured on 910B,
 # columns=16896, k=512).  The shared top_k_per_row_prefill pipeline routes to
@@ -167,9 +168,16 @@ _TLE_TOPK_MAX_ROWS = 64
 
 
 def _tle_topk_safe(columns: int) -> bool:
+    """Whether the shared seg-sort geometry is exact for this width.
+
+    Mirrors the prefill op's rule: the upstream route cuts 2048-wide segments
+    up to 8*2048 columns and 4096-wide beyond, and its second merge level only
+    holds seven ways, so an eight-segment width must stay on persistent_topk.
+    """
     if columns > 32768:
         return False
-    return not (columns % _TLE_TOPK_SEG == 0 and columns // _TLE_TOPK_SEG >= 4)
+    seg_len = _TLE_TOPK_SEG_LEN if columns <= 8 * _TLE_TOPK_SEG_LEN else 4096
+    return triton.cdiv(columns, seg_len) <= _TLE_TOPK_MAX_SEGS
 
 
 def _select_topk(
