@@ -491,6 +491,34 @@ def test_qsa_select_paged_decode_page_tail(num_blocks, dtype):
     assert_score_capture(block_indices, scores, 512, min_ratio=1 - 1e-4)
 
 
+@pytest.mark.parametrize("num_blocks", (2, 3, 8))
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_small_page_cache(num_blocks):
+    """Caches with fewer pages than one K tile spans stay in bounds.
+
+    page_size=16 with BLOCK_N=128 spans eight pages, so a two-page cache can
+    only take the masked K-tile path.  Repeated physical pages create exact
+    ties, hence the tie-robust capture ratio.
+    """
+    args = make_inputs(
+        8,
+        1,
+        4,
+        128,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=303,
+        min_visible=1024,
+        page_size=16,
+        num_blocks=num_blocks,
+    )
+    qsa_select_paged_decode(*args)
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    assert_score_capture(block_indices, reference_scores(args), 512, min_ratio=1 - 1e-4)
+
+
 @pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
 def test_qsa_select_paged_decode_page_split_grid(monkeypatch):
     """Page lanes may only change the schedule, never the selection.

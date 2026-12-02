@@ -304,6 +304,9 @@ def _qsa_mqa_paged_score_page_kernel(
     padded heads contribute zero score.  int8 (WITH_SCALE) dots natively to
     int32 — exact — then applies the dequant scales in fp32.
     """
+    # Pages one K tile touches: the unmasked interior load may read this many
+    # pages past its base, so the fast path needs that much slack in the cache.
+    PAGE_SPAN: tl.constexpr = (BLOCK_N + PAGE_SIZE - 1) // PAGE_SIZE
     heads = tl.arange(0, PAD_HEADS)
     dims = tl.arange(0, BLOCK_D)
     offs = tl.arange(0, BLOCK_N)
@@ -355,9 +358,8 @@ def _qsa_mqa_paged_score_page_kernel(
                 )
                 # Clamp both bounds: a hostile page_table entry must not read
                 # outside the cache.  Out-of-range pages are masked by ``live``.
-                safe_page = tl.minimum(tl.maximum(physical_page, 0), num_pages - 1).to(
-                    tl.int64
-                )
+                clamped_page = tl.minimum(tl.maximum(physical_page, 0), num_pages - 1)
+                safe_page = clamped_page.to(tl.int64)
                 k_ptrs = (
                     k_cache_ptr
                     + safe_page * stride_cache_block
@@ -365,13 +367,12 @@ def _qsa_mqa_paged_score_page_kernel(
                     + dims[None, :]
                 )
                 if INTERIOR_UNMASKED:
-                    if physical_page < num_pages - 1:
-                        # Interior page: the whole BLOCK_N-row tile stays
-                        # inside the cache, so one unmasked single-descriptor
-                        # DMA is enough.  The columns past PAGE_SIZE are
-                        # dropped by ``live`` (and page_size <= BLOCK_N keeps
-                        # them inside the next physical page or the tile's own
-                        # slack), so they never reach the logits.
+                    if clamped_page <= num_pages - PAGE_SPAN:
+                        # Interior page: the whole BLOCK_N-row tile (PAGE_SPAN
+                        # pages worth) stays inside the cache, so one unmasked
+                        # single-descriptor DMA is enough.  The columns past
+                        # PAGE_SIZE are dropped by ``live``, so they never
+                        # reach the logits.
                         keys = tl.load(k_ptrs)
                     else:
                         keys = tl.load(
