@@ -257,6 +257,7 @@ def _paged_score_910b(
     WIDTH,
     OFFSET,
     ROWS,
+    TOPK,
     BLOCK_N: tl.constexpr,
     BLOCK_H: tl.constexpr,
     WITH_SCALE: tl.constexpr,
@@ -289,65 +290,65 @@ def _paged_score_910b(
         # owners kernel (one launch) is not needed at all.
         request = row if IDENTITY_OWNERS else tl.load(Owners + row)
         visible = tl.load(Visible + row)
-        query = tl.load(
-            Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :] * SQ2,
-            mask=heads[:, None] < HEADS,
-            other=0,
-        )
-        if WITH_SCALE:
-            qs = tl.load(QS + row * SQS0 + heads, mask=heads < HEADS, other=0.0).to(
-                tl.float32
+        if visible > TOPK:
+            query = tl.load(
+                Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :] * SQ2,
+                mask=heads[:, None] < HEADS,
+                other=0,
             )
-        # Row-bounded page loop: pages past ``visible`` are dead work (masked
-        # dots still execute), so underfilled rows skip them entirely.
-        # Clamp by WIDTH so a violating ``visible`` cannot walk past the table.
-        row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
-        for tile in tl.range(
-            lane_tile,
-            row_tiles,
-            tl.num_programs(1),
-            num_stages=STAGES,
-            loop_unroll_factor=UNROLL,
-        ):
-            page = tile // tiles_per_page
-            offs_p = (tile % tiles_per_page) * BLOCK_N + offs
-            columns = page * PAGE + offs_p
-            physical = tl.load(Table + request * ST0 + page * ST1)
-            # Hostile page_table entries must not read outside the cache.
-            # Clamp the physical page: a hostile/buggy page_table entry must not
-            # read outside the cache.  Invalid entries are out of contract, so
-            # their columns are simply overwritten by whatever page 0 holds.
-            safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
-            live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
-            # Descriptor form: the page is one affine 2D block, and the 64 lanes
-            # past PAGE are zero-filled by boundary_check instead of a mask, so
-            # the scalar pipe does not build 256x128 addresses per page.
-            key_ptr = tl.make_block_ptr(
-                base=K + safe_physical.to(tl.int64) * SK0,
-                shape=(PAGE, 128),
-                strides=(SK1, SK3),
-                offsets=((tile % tiles_per_page) * BLOCK_N, 0),
-                block_shape=(BLOCK_N, 128),
-                order=(1, 0),
-            )
-            keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
             if WITH_SCALE:
-                ks = tl.load(
-                    KS + safe_physical * SKS0 + offs_p * SKS1,
-                    mask=live,
-                    other=0.0,
-                ).to(tl.float32)
-                # relu on the exact int32 dot, then q_scale per head; both
-                # dequant scales are positive so k_scale factors out of the
-                # head sum (same form as the decode and grouped kernels).
-                prod = tl.maximum(
-                    tl.dot(query, tl.trans(keys), out_dtype=tl.int32), 0
-                ).to(tl.float32)
-                score = tl.sum(prod * qs[:, None], axis=0) * ks
-            else:
-                prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
-                score = tl.sum(libdevice.relu(prod), axis=0)
-            tl.store(Out + local_row * SO0 + columns * SO1, score, mask=live)
+                qs = tl.load(QS + row * SQS0 + heads, mask=heads < HEADS, other=0.0).to(
+                    tl.float32
+                )
+            # Row-bounded page loop: pages past ``visible`` are dead work (masked
+            # dots still execute), so underfilled rows skip them entirely.
+            # Clamp by WIDTH so a violating ``visible`` cannot walk past the table.
+            row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
+            for tile in tl.range(
+                lane_tile,
+                row_tiles,
+                tl.num_programs(1),
+                num_stages=STAGES,
+                loop_unroll_factor=UNROLL,
+            ):
+                page = tile // tiles_per_page
+                offs_p = (tile % tiles_per_page) * BLOCK_N + offs
+                columns = page * PAGE + offs_p
+                physical = tl.load(Table + request * ST0 + page * ST1)
+                # A hostile/buggy page_table entry must not read outside the
+                # cache; invalid entries are out of contract, so their columns
+                # just take whatever page 0 holds.
+                safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
+                live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
+                # Descriptor form: the page is one affine 2D block, and the 64 lanes
+                # past PAGE are zero-filled by boundary_check instead of a mask, so
+                # the scalar pipe does not build 256x128 addresses per page.
+                key_ptr = tl.make_block_ptr(
+                    base=K + safe_physical.to(tl.int64) * SK0,
+                    shape=(PAGE, 128),
+                    strides=(SK1, SK3),
+                    offsets=((tile % tiles_per_page) * BLOCK_N, 0),
+                    block_shape=(BLOCK_N, 128),
+                    order=(1, 0),
+                )
+                keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
+                if WITH_SCALE:
+                    ks = tl.load(
+                        KS + safe_physical * SKS0 + offs_p * SKS1,
+                        mask=live,
+                        other=0.0,
+                    ).to(tl.float32)
+                    # relu on the exact int32 dot, then q_scale per head; both
+                    # dequant scales are positive so k_scale factors out of the
+                    # head sum (same form as the decode and grouped kernels).
+                    prod = tl.maximum(
+                        tl.dot(query, tl.trans(keys), out_dtype=tl.int32), 0
+                    ).to(tl.float32)
+                    score = tl.sum(prod * qs[:, None], axis=0) * ks
+                else:
+                    prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
+                    score = tl.sum(libdevice.relu(prod), axis=0)
+                tl.store(Out + local_row * SO0 + columns * SO1, score, mask=live)
 
 
 @triton.jit
@@ -405,6 +406,7 @@ def _paged_score_group_910b(
     NUM_PAGES: tl.constexpr,
     WIDTH,
     ROWS,
+    TOPK,
     BLOCK_N: tl.constexpr,
     BLOCK_H: tl.constexpr,
     GROUP_ROWS: tl.constexpr,
@@ -450,111 +452,113 @@ def _paged_score_group_910b(
             vmax = tl.max(vis, axis=0)
             # q for the four heads: [GROUP_ROWS, 128] each, loaded once per
             # group (a page loop would otherwise re-read it 88 times).
-            q0 = tl.load(Q + rows[:, None] * SQ0 + 0 * SQ1 + dims[None, :] * SQ2)
-            q1 = tl.load(Q + rows[:, None] * SQ0 + 1 * SQ1 + dims[None, :] * SQ2)
-            q2 = tl.load(Q + rows[:, None] * SQ0 + 2 * SQ1 + dims[None, :] * SQ2)
-            q3 = tl.load(Q + rows[:, None] * SQ0 + 3 * SQ1 + dims[None, :] * SQ2)
-            if WITH_SCALE:
-                qs0 = tl.load(QS + rows * SQS0 + 0).to(tl.float32)
-                qs1 = tl.load(QS + rows * SQS0 + 1).to(tl.float32)
-                qs2 = tl.load(QS + rows * SQS0 + 2).to(tl.float32)
-                qs3 = tl.load(QS + rows * SQS0 + 3).to(tl.float32)
-            # Bounded by the widest row of the group; narrower rows mask their
-            # store below, so the extra pages are loaded but never written.
-            row_tiles = tl.cdiv(tl.minimum(vmax, WIDTH), PAGE) * tiles_per_page
-            for tile in tl.range(
-                lane_tile,
-                row_tiles,
-                tl.num_programs(1),
-                num_stages=STAGES,
-                loop_unroll_factor=UNROLL,
-            ):
-                page = tile // tiles_per_page
-                offs_p = (tile % tiles_per_page) * BLOCK_N + offs
-                columns = page * PAGE + offs_p
-                physical = tl.load(Table + request * ST0 + page * ST1)
-                safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
-                live = (offs_p < PAGE) & (columns < WIDTH) & (columns < vmax)
-                key_ptr = tl.make_block_ptr(
-                    base=K + safe_physical.to(tl.int64) * SK0,
-                    shape=(PAGE, 128),
-                    strides=(SK1, SK3),
-                    offsets=((tile % tiles_per_page) * BLOCK_N, 0),
-                    block_shape=(BLOCK_N, 128),
-                    order=(1, 0),
-                )
-                keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
-                kt = tl.trans(keys)
+            if vmax > TOPK:
+                q0 = tl.load(Q + rows[:, None] * SQ0 + 0 * SQ1 + dims[None, :] * SQ2)
+                q1 = tl.load(Q + rows[:, None] * SQ0 + 1 * SQ1 + dims[None, :] * SQ2)
+                q2 = tl.load(Q + rows[:, None] * SQ0 + 2 * SQ1 + dims[None, :] * SQ2)
+                q3 = tl.load(Q + rows[:, None] * SQ0 + 3 * SQ1 + dims[None, :] * SQ2)
                 if WITH_SCALE:
-                    ks = tl.load(
-                        KS + safe_physical * SKS0 + offs_p * SKS1,
-                        mask=live,
-                        other=0.0,
-                    ).to(tl.float32)
-                    prod = _relu_dot_scaled(q0, kt, qs0)
-                    prod += _relu_dot_scaled(q1, kt, qs1)
-                    prod += _relu_dot_scaled(q2, kt, qs2)
-                    prod += _relu_dot_scaled(q3, kt, qs3)
-                    prod = prod * ks[None, :]
-                else:
-                    prod = _relu_dot(q0, kt)
-                    prod += _relu_dot(q1, kt)
-                    prod += _relu_dot(q2, kt)
-                    prod += _relu_dot(q3, kt)
-                tl.store(
-                    Out + rows[:, None] * SO0 + columns[None, :] * SO1,
-                    prod,
-                    mask=live[None, :] & (columns[None, :] < vis[:, None]),
-                )
+                    qs0 = tl.load(QS + rows * SQS0 + 0).to(tl.float32)
+                    qs1 = tl.load(QS + rows * SQS0 + 1).to(tl.float32)
+                    qs2 = tl.load(QS + rows * SQS0 + 2).to(tl.float32)
+                    qs3 = tl.load(QS + rows * SQS0 + 3).to(tl.float32)
+                # Bounded by the widest row of the group; narrower rows mask their
+                # store below, so the extra pages are loaded but never written.
+                row_tiles = tl.cdiv(tl.minimum(vmax, WIDTH), PAGE) * tiles_per_page
+                for tile in tl.range(
+                    lane_tile,
+                    row_tiles,
+                    tl.num_programs(1),
+                    num_stages=STAGES,
+                    loop_unroll_factor=UNROLL,
+                ):
+                    page = tile // tiles_per_page
+                    offs_p = (tile % tiles_per_page) * BLOCK_N + offs
+                    columns = page * PAGE + offs_p
+                    physical = tl.load(Table + request * ST0 + page * ST1)
+                    safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
+                    live = (offs_p < PAGE) & (columns < WIDTH) & (columns < vmax)
+                    key_ptr = tl.make_block_ptr(
+                        base=K + safe_physical.to(tl.int64) * SK0,
+                        shape=(PAGE, 128),
+                        strides=(SK1, SK3),
+                        offsets=((tile % tiles_per_page) * BLOCK_N, 0),
+                        block_shape=(BLOCK_N, 128),
+                        order=(1, 0),
+                    )
+                    keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
+                    kt = tl.trans(keys)
+                    if WITH_SCALE:
+                        ks = tl.load(
+                            KS + safe_physical * SKS0 + offs_p * SKS1,
+                            mask=live,
+                            other=0.0,
+                        ).to(tl.float32)
+                        prod = _relu_dot_scaled(q0, kt, qs0)
+                        prod += _relu_dot_scaled(q1, kt, qs1)
+                        prod += _relu_dot_scaled(q2, kt, qs2)
+                        prod += _relu_dot_scaled(q3, kt, qs3)
+                        prod = prod * ks[None, :]
+                    else:
+                        prod = _relu_dot(q0, kt)
+                        prod += _relu_dot(q1, kt)
+                        prod += _relu_dot(q2, kt)
+                        prod += _relu_dot(q3, kt)
+                    tl.store(
+                        Out + rows[:, None] * SO0 + columns[None, :] * SO1,
+                        prod,
+                        mask=live[None, :] & (columns[None, :] < vis[:, None]),
+                    )
         # Request tail: not enough rows for a packed tile.
         for row in range(lo + full * GROUP_ROWS, hi):
             visible = tl.load(Visible + row)
-            query = tl.load(
-                Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :] * SQ2,
-                mask=heads[:, None] < HEADS,
-                other=0,
-            )
-            if WITH_SCALE:
-                qs = tl.load(QS + row * SQS0 + heads, mask=heads < HEADS, other=0.0).to(
-                    tl.float32
+            if visible > TOPK:
+                query = tl.load(
+                    Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :] * SQ2,
+                    mask=heads[:, None] < HEADS,
+                    other=0,
                 )
-            row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
-            for tile in tl.range(
-                lane_tile,
-                row_tiles,
-                tl.num_programs(1),
-                num_stages=STAGES,
-                loop_unroll_factor=UNROLL,
-            ):
-                page = tile // tiles_per_page
-                offs_p = (tile % tiles_per_page) * BLOCK_N + offs
-                columns = page * PAGE + offs_p
-                physical = tl.load(Table + request * ST0 + page * ST1)
-                safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
-                live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
-                key_ptr = tl.make_block_ptr(
-                    base=K + safe_physical.to(tl.int64) * SK0,
-                    shape=(PAGE, 128),
-                    strides=(SK1, SK3),
-                    offsets=((tile % tiles_per_page) * BLOCK_N, 0),
-                    block_shape=(BLOCK_N, 128),
-                    order=(1, 0),
-                )
-                keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
                 if WITH_SCALE:
-                    ks = tl.load(
-                        KS + safe_physical * SKS0 + offs_p * SKS1,
-                        mask=live,
-                        other=0.0,
+                    qs = tl.load(
+                        QS + row * SQS0 + heads, mask=heads < HEADS, other=0.0
                     ).to(tl.float32)
-                    prod = tl.maximum(
-                        tl.dot(query, tl.trans(keys), out_dtype=tl.int32), 0
-                    ).to(tl.float32)
-                    score = tl.sum(prod * qs[:, None], axis=0) * ks
-                else:
-                    prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
-                    score = tl.sum(libdevice.relu(prod), axis=0)
-                tl.store(Out + row * SO0 + columns * SO1, score, mask=live)
+                row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
+                for tile in tl.range(
+                    lane_tile,
+                    row_tiles,
+                    tl.num_programs(1),
+                    num_stages=STAGES,
+                    loop_unroll_factor=UNROLL,
+                ):
+                    page = tile // tiles_per_page
+                    offs_p = (tile % tiles_per_page) * BLOCK_N + offs
+                    columns = page * PAGE + offs_p
+                    physical = tl.load(Table + request * ST0 + page * ST1)
+                    safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
+                    live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
+                    key_ptr = tl.make_block_ptr(
+                        base=K + safe_physical.to(tl.int64) * SK0,
+                        shape=(PAGE, 128),
+                        strides=(SK1, SK3),
+                        offsets=((tile % tiles_per_page) * BLOCK_N, 0),
+                        block_shape=(BLOCK_N, 128),
+                        order=(1, 0),
+                    )
+                    keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
+                    if WITH_SCALE:
+                        ks = tl.load(
+                            KS + safe_physical * SKS0 + offs_p * SKS1,
+                            mask=live,
+                            other=0.0,
+                        ).to(tl.float32)
+                        prod = tl.maximum(
+                            tl.dot(query, tl.trans(keys), out_dtype=tl.int32), 0
+                        ).to(tl.float32)
+                        score = tl.sum(prod * qs[:, None], axis=0) * ks
+                    else:
+                        prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
+                        score = tl.sum(libdevice.relu(prod), axis=0)
+                    tl.store(Out + row * SO0 + columns * SO1, score, mask=live)
 
 
 def _score(
@@ -572,6 +576,7 @@ def _score(
     k_scale=None,
     identity_owners=False,
     max_query_len=None,
+    topk,
 ):
     """Write unscaled FP32 scores; output rows select a chunk of packed Q."""
     if q.device.type != "npu" or q.dtype not in (torch.bfloat16, torch.int8):
@@ -661,6 +666,7 @@ def _score(
             NUM_PAGES=cache.shape[0],
             WIDTH=width,
             ROWS=rows,
+            TOPK=topk,
             BLOCK_N=block_n,
             BLOCK_H=block_h,
             GROUP_ROWS=_SCORE_GROUP_ROWS,
@@ -697,6 +703,7 @@ def _score(
         WIDTH=width,
         OFFSET=offset,
         ROWS=rows,
+        TOPK=topk,
         BLOCK_N=block_n,
         BLOCK_H=block_h,
         WITH_SCALE=with_scale,
@@ -896,6 +903,7 @@ def qsa_select_paged_prefill(
                 k_scale=k_scale,
                 identity_owners=identity_owners,
                 max_query_len=max_query_len,
+                topk=k,
             )
             if (
                 _TLE_TOPK_OK
