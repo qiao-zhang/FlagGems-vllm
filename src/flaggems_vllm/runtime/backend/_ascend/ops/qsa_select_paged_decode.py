@@ -308,8 +308,9 @@ def _qsa_mqa_paged_score_page_kernel(
     padded heads contribute zero score.  int8 (WITH_SCALE) dots natively to
     int32 — exact — then applies the dequant scales in fp32.
     """
-    # Pages one K tile touches: the unmasked interior load may read this many
-    # pages past its base, so the fast path needs that much slack in the cache.
+    # Pages one K tile touches: the unmasked interior load (host-gated to
+    # contiguous caches with one tile per page) may read this many pages past
+    # its base, so the fast path needs that much slack in the cache.
     PAGE_SPAN: tl.constexpr = (BLOCK_N + PAGE_SIZE - 1) // PAGE_SIZE
     heads = tl.arange(0, PAD_HEADS)
     dims = tl.arange(0, BLOCK_D)
@@ -563,6 +564,14 @@ def qsa_select_paged_decode(
             max(128, triton.next_power_of_2(k_cache.shape[1])),
         )
         tiles_per_page = triton.cdiv(k_cache.shape[1], block_n)
+        # The unmasked interior tile reads BLOCK_N rows from the page base.
+        # That is only provably in-bounds for a contiguous cache where the
+        # whole tile stays in one page: a multi-tile page starts at an offset
+        # and can overrun the page, and a strided cache has no "next page"
+        # adjacency.  Everything else keeps the masked load (still correct).
+        interior_unmasked = (
+            not is_int8 and k_cache.is_contiguous() and tiles_per_page == 1
+        )
         index = q.device.index
         if index is None:
             index = torch_device_fn.current_device()
@@ -606,7 +615,7 @@ def qsa_select_paged_decode(
             BLOCK_D=block_d,
             WITH_SCALE=is_int8,
             UNROLL=_SCORE_UNROLL,
-            INTERIOR_UNMASKED=(k_cache.shape[0] >= 2) and not is_int8,
+            INTERIOR_UNMASKED=interior_unmasked,
             num_warps=_SCORE_NUM_WARPS,
         )
         _select_topk(

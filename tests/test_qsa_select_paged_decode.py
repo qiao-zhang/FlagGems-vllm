@@ -520,6 +520,66 @@ def test_qsa_select_paged_decode_small_page_cache(num_blocks):
 
 
 @pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_multi_tile_page():
+    """page_size=384 needs two 256-row tiles per page; both stay in bounds."""
+    args = make_inputs(
+        8,
+        1,
+        4,
+        16,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=404,
+        min_visible=1024,
+        page_size=384,
+        num_blocks=64,
+    )
+    qsa_select_paged_decode(*args)
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    assert_score_capture(block_indices, reference_scores(args), 512, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_strided_cache():
+    """A page-major cache view must score the same as the dense layout."""
+    args = make_inputs(
+        8,
+        1,
+        4,
+        16,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=405,
+        min_visible=1024,
+        page_size=192,
+        num_blocks=64,
+    )
+    dense = args[1]
+    strided = dense.permute(1, 0, 2, 3).contiguous().permute(1, 0, 2, 3)
+    assert tuple(strided.shape) == tuple(dense.shape)
+    assert not strided.is_contiguous()
+
+    out_dense = torch.full_like(args[7], -1)
+    out_strided = torch.full_like(args[7], -1)
+    dense_args = list(args)
+    dense_args[1] = dense
+    dense_args[7] = out_dense
+    strided_args = list(args)
+    strided_args[1] = strided
+    strided_args[7] = out_strided
+
+    qsa_select_paged_decode(*dense_args)
+    qsa_select_paged_decode(*strided_args)
+    utils.gems_assert_equal(
+        utils.to_reference(torch.sort(out_dense.long(), dim=1).values),
+        utils.to_reference(torch.sort(out_strided.long(), dim=1).values),
+    )
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
 def test_qsa_select_paged_decode_page_split_grid(monkeypatch):
     """Page lanes may only change the schedule, never the selection.
 
