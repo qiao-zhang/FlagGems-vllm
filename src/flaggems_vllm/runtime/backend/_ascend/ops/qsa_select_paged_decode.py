@@ -45,7 +45,10 @@ module hands wider batches to persistent_topk instead.  The split is a QSA
 choice: ``top_k_per_row_prefill`` itself is unmodified.
 Without TLE custom ops everything uses persistent_topk's radix-histogram
 route (~300us/row).  The TLE path serves decode_query_len == 1 only; longer
-speculative queries stay on persistent_topk.
+speculative queries stay on persistent_topk.  Note that ``persistent_topk``
+only accepts ``k in (512, 1024, 2048)``, so an Ascend ``block_topk`` outside
+that set (the generic contract allows 1..4096) must be served by the TLE path
+or it raises inside the shared op; production configs use 512/2048.
 """
 
 import logging
@@ -213,6 +216,7 @@ def _select_topk(
                 "falls back to persistent_topk",
                 stacklevel=2,
             )
+    # persistent_topk asserts k in (512, 1024, 2048); see the module docstring.
     persistent_topk(
         logits,
         visible_blocks,
