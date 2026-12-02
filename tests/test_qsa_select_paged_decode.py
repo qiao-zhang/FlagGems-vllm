@@ -592,6 +592,28 @@ def test_qsa_select_paged_decode_multi_tile_page():
 
 
 @pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_large_pool_masked_load():
+    """Pools past the fast-path cutoff take the masked 192-row K load."""
+    args = make_inputs(
+        8,
+        1,
+        4,
+        128,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=407,
+        min_visible=1024,
+        page_size=16,
+        num_blocks=8300,  # > _INTERIOR_UNMASKED_MAX_PAGES, ~34 MiB at page 16
+    )
+    qsa_select_paged_decode(*args)
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    assert_score_capture(block_indices, reference_scores(args), 512, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
 def test_qsa_select_paged_decode_strided_cache():
     """A page-major cache view must score the same as the dense layout."""
     args = make_inputs(

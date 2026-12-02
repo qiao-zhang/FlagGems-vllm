@@ -79,6 +79,9 @@ _ASCEND_QSA_DTYPES = (torch.bfloat16, torch.int8)
 _INT8_SCALE_DTYPES = (torch.float16, torch.float32)
 
 _SCORE_MAX_BLOCK_N = 256
+# Largest K pool (pages) that still favours the unmasked interior tile; see
+# the load comment in the score kernel for the measured crossover.
+_INTERIOR_UNMASKED_MAX_PAGES = 8192
 _SCORE_NUM_WARPS = 4
 # Page-loop unrolling: 4 lets the compiler interleave the next page's DMA with
 # the current dot.  A/B on 910B (rows/columns, do_bench_npu): 32/16896 1.07x,
@@ -595,8 +598,19 @@ def qsa_select_paged_decode(
         # whole tile stays in one page: a multi-tile page starts at an offset
         # and can overrun the page, and a strided cache has no "next page"
         # adjacency.  Everything else keeps the masked load (still correct).
+        #
+        # It also reads 64 rows past the page (25% more bytes than the masked
+        # form).  Measured on 910B at page 192 (rows=512): the single-descriptor
+        # DMA wins while the pool is re-read from cache (2712 pages +7%, 4096
+        # +6%, 6144 +2%, 8192 even) and the 192-row masked load wins once a
+        # page is touched about once (16384 pages -4%).  Keep the fast form for
+        # the small pools this operator sees in production and fall back for
+        # very large caches.
         interior_unmasked = (
-            not is_int8 and k_cache.is_contiguous() and tiles_per_page == 1
+            not is_int8
+            and k_cache.is_contiguous()
+            and tiles_per_page == 1
+            and k_cache.shape[0] <= _INTERIOR_UNMASKED_MAX_PAGES
         )
         index = q.device.index
         if index is None:
