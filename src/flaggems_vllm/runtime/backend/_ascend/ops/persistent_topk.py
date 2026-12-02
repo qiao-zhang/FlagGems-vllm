@@ -709,7 +709,13 @@ def _persistent_topk_segmerge(
 # merge_exhaust_sort4 makes the vector core fault (507035) on this stack.
 # ---------------------------------------------------------------------------
 
-_PSEGMERGE_GRID = 40
+# Persistent grids for the segmerge routes.  Measured on 910B at k=512/1024
+# (columns=16896, rows 128-512): 200 blocks is 7-16% faster than one wave of 40,
+# and correctness is unchanged.  The k>1024 half route must stay at the core
+# count: its per-block UB (~120 KiB) leaves no room for the co-resident blocks a
+# larger grid schedules (grid>=80 crashes with a vector-core exception).
+_PSEGMERGE_GRID = 200
+_PSEGMERGE_GRID_HALF = 40
 _PSEGMERGE_FANOUT = 4
 _PSEGMERGE_PROP_BUDGET = 32768  # max rows * segments kept in the proposal buffer
 # k values the FULL-segment `segmerge_persistent` route can serve.  Both device
@@ -1296,7 +1302,7 @@ def _persistent_topk_segmerge_persistent_half(
     )
     scratch = torch.empty((num_rows, 2 * k), device=logits.device, dtype=torch.float32)
     tmp_sz = _psegmerge_sort_tmp_size(half_len, k, _PSEGMERGE_SORT_S4096_K1_128_K2048)
-    _psegmerge_half_seg_sort[(_PSEGMERGE_GRID,)](
+    _psegmerge_half_seg_sort[(_PSEGMERGE_GRID_HALF,)](
         logits,
         seq_lens,
         props,
@@ -1308,7 +1314,7 @@ def _persistent_topk_segmerge_persistent_half(
         TOPK=k,
         SEG=_SEGMERGE_SEG,
         HALF=half_len,
-        GRID=_PSEGMERGE_GRID,
+        GRID=_PSEGMERGE_GRID_HALF,
         TMP_SZ=tmp_sz,
         SORT_IMPL=_PSEGMERGE_SORT_S4096_K1_128_K2048,
     )
@@ -1329,7 +1335,7 @@ def _persistent_topk_segmerge_persistent_half(
             dst, nv_dst = seg_props, nv_seg
         else:
             dst, nv_dst = (buf_a, nv_a) if cur is props else (buf_b, nv_b)
-        _psegmerge_half_merge[(_PSEGMERGE_GRID,)](
+        _psegmerge_half_merge[(_PSEGMERGE_GRID_HALF,)](
             cur,
             nv_cur,
             cur_slots,
@@ -1338,7 +1344,7 @@ def _persistent_topk_segmerge_persistent_half(
             nxt,
             num_rows * nxt,
             TOPK=k,
-            GRID=_PSEGMERGE_GRID,
+            GRID=_PSEGMERGE_GRID_HALF,
         )
         cur, nv_cur, cur_slots = dst, nv_dst, nxt
     cur, nv_cur, nsrc, use_a = seg_props, nv_seg, segs, True
@@ -1346,7 +1352,7 @@ def _persistent_topk_segmerge_persistent_half(
         ngrp = (nsrc + _PSEGMERGE_FANOUT - 1) // _PSEGMERGE_FANOUT
         dst = buf_a if use_a else buf_b
         nv_dst = nv_a if use_a else nv_b
-        _psegmerge_merge_level[(_PSEGMERGE_GRID,)](
+        _psegmerge_merge_level[(_PSEGMERGE_GRID_HALF,)](
             cur,
             nv_cur,
             dst,
@@ -1355,11 +1361,11 @@ def _persistent_topk_segmerge_persistent_half(
             ngrp,
             num_rows * ngrp,
             TOPK=k,
-            GRID=_PSEGMERGE_GRID,
+            GRID=_PSEGMERGE_GRID_HALF,
         )
         cur, nv_cur, nsrc, use_a = dst, nv_dst, ngrp, not use_a
-    _psegmerge_merge_final[(_PSEGMERGE_GRID,)](
-        cur, nv_cur, scratch, output, nsrc, num_rows, TOPK=k, GRID=_PSEGMERGE_GRID
+    _psegmerge_merge_final[(_PSEGMERGE_GRID_HALF,)](
+        cur, nv_cur, scratch, output, nsrc, num_rows, TOPK=k, GRID=_PSEGMERGE_GRID_HALF
     )
 
 
