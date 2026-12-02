@@ -198,6 +198,22 @@ def _get_row_starts(device, rows):
     return buf
 
 
+def _would_group(q, cache, table, width, rows, max_query_len, identity_owners):
+    """Whether the packed group kernel can serve a chunk that starts at 0.
+
+    Kept in one place: the grouped kernel never reads ``owners``, so the
+    caller uses the same predicate to skip building them.
+    """
+    return (
+        _SCORE_GROUP_OK
+        and not identity_owners
+        and q.shape[1] == 4
+        and _score_block_n(q, cache, table, width) == 256
+        and rows >= _SCORE_GROUP_ROWS
+        and (max_query_len or 0) >= _SCORE_GROUP_ROWS
+    )
+
+
 def _build_owners(q, table, starts):
     owners = torch.empty((q.shape[0],), device=q.device, dtype=torch.int32)
     _request_owners[(triton.cdiv(q.shape[0], 128),)](
@@ -610,14 +626,8 @@ def _score(
     # can serve _SCORE_GROUP_ROWS rows at once.  Only the page-aligned 4-head
     # kernel has the packed tile; everything else keeps the per-row kernel.
     requests = table.shape[0]
-    use_group = (
-        _SCORE_GROUP_OK
-        and offset == 0
-        and not identity_owners
-        and q.shape[1] == 4
-        and block_n == 256
-        and rows >= _SCORE_GROUP_ROWS
-        and (max_query_len or 0) >= _SCORE_GROUP_ROWS
+    use_group = offset == 0 and _would_group(
+        q, cache, table, width, rows, max_query_len, identity_owners
     )
     if not use_group and not identity_owners and owners is None:
         owners = _build_owners(q, table, starts)
@@ -840,8 +850,16 @@ def qsa_select_paged_prefill(
     # the owners kernel and its buffer are skipped entirely.
     identity_owners = max_query_len == 1 and page_table.shape[0] == rows
     with torch.npu.device(q.device):
+        # The grouped kernel addresses requests through query_start_loc and
+        # never reads owners; _score builds them on demand for per-row chunks,
+        # so a single-chunk grouped call can skip the launch entirely.
+        grouped = chunk_rows >= rows and _would_group(
+            q, k_cache, page_table, width, rows, max_query_len, identity_owners
+        )
         owners = (
-            None if identity_owners else _build_owners(q, page_table, query_start_loc)
+            None
+            if (identity_owners or grouped)
+            else _build_owners(q, page_table, query_start_loc)
         )
         # No tail slack: the shared top-k always runs its pad kernel.
         pad_slack = 0

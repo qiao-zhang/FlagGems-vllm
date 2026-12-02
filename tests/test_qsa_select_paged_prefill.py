@@ -1012,6 +1012,28 @@ def test_ascend_prefill_grouped_rows(contexts, dql, int8):
 
 
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_grouped_skips_owners(monkeypatch):
+    """A single-chunk grouped call must not build the owners buffer."""
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    args, capacity = ascend_make_inputs((4096, 2048), dql=16, seed=41)
+    calls = []
+    original = mod._build_owners
+
+    def counting(*a, **k):
+        calls.append(1)
+        return original(*a, **k)
+
+    monkeypatch.setattr(mod, "_build_owners", counting)
+    assert op(*args) is None
+    assert not calls
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_grouped_rows_nonzero_start():
     # Packed q/visible/output are zero-based while query_start_loc may start
     # above zero; the grouped kernel has to rebase every request offset.
