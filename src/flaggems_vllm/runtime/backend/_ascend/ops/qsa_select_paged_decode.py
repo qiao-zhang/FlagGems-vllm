@@ -459,6 +459,8 @@ def qsa_select_paged_decode(
             f"supported: {_ASCEND_QSA_DTYPES}"
         )
     is_int8 = q.dtype == torch.int8
+    if (q_scale is None) != (k_scale is None):
+        raise ValueError("QSA decode: pass both q_scale and k_scale, or neither")
     if is_int8 != (q_scale is not None and k_scale is not None):
         raise ValueError(
             "QSA decode: int8 q/k_cache require q_scale and k_scale; "
@@ -477,6 +479,16 @@ def qsa_select_paged_decode(
         raise ValueError("QSA decode: q must be [rows, heads, head_dim]")
     if k_cache.ndim != 4 or k_cache.shape[2] != 1:
         raise ValueError("QSA decode: k_cache must be [blocks, page_size, 1, dim]")
+    if k_cache.shape[3] != q.shape[2]:
+        raise ValueError(
+            "QSA decode: k_cache head dim must match q "
+            f"({k_cache.shape[3]} != {q.shape[2]})"
+        )
+    if any(
+        t.device != q.device
+        for t in (k_cache, page_table, visible_blocks, block_indices)
+    ) or any(s is not None and s.device != q.device for s in (q_scale, k_scale)):
+        raise ValueError("QSA decode: all operands must be on the same device")
     if page_table.ndim != 2 or page_table.dtype != torch.int32:
         raise ValueError("QSA decode: page_table must be int32 [requests, pages]")
     if visible_blocks.dtype != torch.int32:
@@ -515,6 +527,12 @@ def qsa_select_paged_decode(
         raise ValueError(
             f"QSA decode: block_indices must be {(rows, block_topk)}, "
             f"got {tuple(block_indices.shape)}"
+        )
+    # The fill/top-k kernels address rows as ``row * block_topk``.
+    if block_indices.stride(0) != block_topk:
+        raise ValueError(
+            "QSA decode: block_indices rows must be contiguous "
+            f"(stride(0)={block_indices.stride(0)} != {block_topk})"
         )
     if is_int8:
         if q_scale.shape != (rows, q.shape[1]):

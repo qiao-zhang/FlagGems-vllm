@@ -1014,3 +1014,36 @@ def test_qsa_select_paged_decode_bad_output_shape():
     args[-1] = torch.full((4, 256), -1, dtype=torch.int32, device=device)
     with pytest.raises(ValueError):
         qsa_select_paged_decode(*args)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_one_sided_scale():
+    args = list(make_inputs(4, 1, 4, 128, 2048, 4, torch.bfloat16, seed=0))
+    args.append(torch.ones((4, 4), dtype=torch.float16, device=device))
+    with pytest.raises(ValueError):
+        qsa_select_paged_decode(*args)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_head_dim_mismatch():
+    args = list(make_inputs(4, 1, 4, 128, 2048, 4, torch.bfloat16, seed=0))
+    args[1] = args[1][..., :64].contiguous()
+    with pytest.raises(ValueError):
+        qsa_select_paged_decode(*args)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_output_row_stride():
+    args = list(make_inputs(4, 1, 4, 128, 2048, 4, torch.bfloat16, seed=0))
+    wide = torch.full((4, 1024), -1, dtype=torch.int32, device=device)
+    args[7] = wide[:, :512]
+    with pytest.raises(ValueError):
+        qsa_select_paged_decode(*args)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_cross_device_operand():
+    args = list(make_inputs(4, 1, 4, 128, 2048, 4, torch.bfloat16, seed=0))
+    args[1] = args[1].cpu()
+    with pytest.raises(ValueError):
+        qsa_select_paged_decode(*args)
