@@ -98,6 +98,12 @@ _SCORE_UNROLL_INT8 = 8
 # Explicit pipeline depth: the compiler default is 2, but after the M change
 # num_stages=1 is faster at every row count measured (1/8/32/53/64/128/512).
 _SCORE_NUM_STAGES = 1
+# Page lanes per row once the batch fills the cube cores.  Also re-tuned after
+# the M change: 2 lanes is the optimum for both dtypes now (bf16 rows=128/512
+# -4.7%/-1.8% vs 4 lanes; int8 -6.6%/-3.9% vs its old single lane; 8 lanes is
+# +20%).  Rows below the core count keep the cores//rows split so a tiny batch
+# still fills the device.
+_SCORE_PAGE_LANES = 2
 # Largest head count the score kernel serves (the dot's M must cover it).
 _SCORE_MAX_HEADS = 16
 # Dot M used when the device has not been verified to accept M < 16.
@@ -662,13 +668,11 @@ def qsa_select_paged_decode(
         pad_heads = _score_pad_heads(index, q.shape[1])
         cores = _score_programs(index)
         grid0 = min(rows, cores)
-        grid1 = max(1, cores // grid0)
-        # Wide-batch bf16: extra page lanes keep more 64 KiB K DMA in flight
-        # and flatten the per-row ``visible`` spread (measured -6~8% at
-        # 256+ rows on 910B).  The 32 KiB int8 tile is neutral there, so it
-        # keeps the plain one-lane grid.
-        if rows >= cores and not is_int8:
-            grid1 = 4
+        # Once every cube core owns a row, split each row's page stream into
+        # _SCORE_PAGE_LANES lanes (measured optimum for bf16 and int8 alike);
+        # below that, keep splitting by cores//rows so a small batch still
+        # fills the device.
+        grid1 = _SCORE_PAGE_LANES if rows >= cores else max(1, cores // grid0)
         grid = (grid0, grid1)
         _qsa_mqa_paged_score_page_kernel[grid](
             q,
