@@ -88,7 +88,10 @@ _SCORE_NUM_WARPS = 4
 # 128 1.17x, 512 1.22x; unroll 8 regresses at 512, 16 fails to compile.
 # Two program waves (40) are NOT adopted here: rows=1 regresses 0.84x.
 _SCORE_UNROLL = 4
-_SCORE_PAD_HEADS = 16  # tl.dot minimum M
+# Largest head count the score kernel serves (the dot's M must cover it).
+_SCORE_MAX_HEADS = 16
+# Dot M used when the device has not been verified to accept M < 16.
+_SCORE_FALLBACK_M = 16
 _FILL_BLOCK = 1024
 
 _TOPK_WS_CACHE: dict = {}
@@ -122,6 +125,35 @@ def _score_programs(device_index):
     except (AttributeError, RuntimeError, TypeError):
         pass
     return 20
+
+
+@lru_cache(maxsize=None)
+def _is_910b(device_index):
+    """Same predicate as the prefill kernel's 910B gate."""
+    try:
+        return torch.npu.get_device_name(device_index).startswith("Ascend910B")
+    except (AttributeError, RuntimeError, TypeError):
+        return False
+
+
+def _score_pad_heads(device_index, heads: int) -> int:
+    """Dot M for the score kernel: ``max(4, next_pow2(heads))`` on 910B.
+
+    ``tl.dot``'s M only has to cover the real heads -- the cube pads M up to
+    its fractal internally -- so padding 4 heads to 16 only widened the
+    per-page epilogue (relu / int32->fp32 / q_scale multiply / head reduce)
+    and the fixpipe traffic.  Measured on 910B4 (rows=512, columns=16896,
+    logits bit-identical to the M=16 kernel): int8 score 1276.0 -> 1123.4 us
+    (-12.0%), bf16 1198.5 -> 1157.3 us (-3.4%).  Other SKUs keep M=16 until
+    M<16 is verified there.
+    """
+    pad = max(4, triton.next_power_of_2(heads))
+    if pad >= _SCORE_FALLBACK_M:
+        return _SCORE_FALLBACK_M
+    index = device_index
+    if index is None:
+        index = torch_device_fn.current_device()
+    return pad if _is_910b(index) else _SCORE_FALLBACK_M
 
 
 # persistent_topk's radix route batches rows by workspace capacity
@@ -315,9 +347,11 @@ def _qsa_mqa_paged_score_page_kernel(
     splitting every row's page stream keeps the cube/DMA pipes busy instead
     of ending on the unluckiest row.
 
-    The 4 indexer heads are zero-padded to PAD_HEADS (tl.dot minimum M);
-    padded heads contribute zero score.  int8 (WITH_SCALE) dots natively to
-    int32 — exact — then applies the dequant scales in fp32.
+    The indexer heads are zero-padded to PAD_HEADS = max(4, next_pow2(heads))
+    on 910B (see ``_score_pad_heads``; the cube pads M internally, so a wider
+    pad only widened the epilogue); padded heads contribute zero score.  int8
+    (WITH_SCALE) dots natively to int32 — exact — then applies the dequant
+    scales in fp32.
     """
     # Pages one K tile touches: the unmasked interior load (host-gated to
     # contiguous caches with one tile per page) may read this many pages past
@@ -559,8 +593,8 @@ def qsa_select_paged_decode(
     head_dim = q.shape[2]
     block_d = max(16, triton.next_power_of_2(head_dim))
     # The dot path needs exact-pow2 head_dim (no K-dim masking in the dot)
-    # and heads within the M=16 pad; anything else is unsupported.
-    if q.shape[1] > _SCORE_PAD_HEADS or head_dim != block_d:
+    # and heads within the dot's M cap; anything else is unsupported.
+    if q.shape[1] > _SCORE_MAX_HEADS or head_dim != block_d:
         raise NotImplementedError(
             f"QSA decode: unsupported geometry heads={q.shape[1]} "
             f"head_dim={head_dim}; the Ascend score kernel supports "
@@ -615,6 +649,7 @@ def qsa_select_paged_decode(
         index = q.device.index
         if index is None:
             index = torch_device_fn.current_device()
+        pad_heads = _score_pad_heads(index, q.shape[1])
         cores = _score_programs(index)
         grid0 = min(rows, cores)
         grid1 = max(1, cores // grid0)
@@ -650,7 +685,7 @@ def qsa_select_paged_decode(
             TILES_PER_PAGE=tiles_per_page,
             NUM_HEADS=q.shape[1],
             HEAD_DIM=head_dim,
-            PAD_HEADS=_SCORE_PAD_HEADS,
+            PAD_HEADS=pad_heads,
             BLOCK_N=block_n,
             BLOCK_D=block_d,
             WITH_SCALE=is_int8,
