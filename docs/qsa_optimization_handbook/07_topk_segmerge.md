@@ -1,0 +1,126 @@
+# 07. 选择：分段排序 + 持续化归并（segmerge）
+
+> 对应代码：`src/flaggems_vllm/runtime/backend/_ascend/ops/persistent_topk.py`
+> 的 `segmerge_persistent` 系列；dispatch 在 `qsa_select_paged_decode.py` 的
+> `_select_topk()` 与 `persistent_topk()`。
+> 相关提交：`9ea4aa0`（跳过空段）、`ff8c7eb`（grid 40→200）。
+
+## 0. 一句话
+
+Top-k 没有用"通用选择算法"，而是用**硬件的分段排序 + 归并原语**：一行切 5 段 4096 列，
+每段用设备 sort op 排出前 k=512 个候选，再做 4 路耗尽归并。三个优化点：
+**grid 200**（快 −15%）、**跳过整段填充**、以及 **k>1024 的半段路线必须留在 grid 40**。
+
+## 1. 为什么是"排序"而不是"radix 选择"
+
+先试过 O(n) 的直方图选择路线（`radix_hist`：多块部分直方图 + 3 步 11/11/10 位收敛 +
+rank 落位）。它在**同形状下要 71.5 ms**，比 segmerge 的 568 µs 慢 **125 倍**——
+因为 `tl.histogram` 在这个后端是灾难性实现，而且"按 rank 落位"是逐 lane 散写
+（我们单独测过 scatter：16896 个值一次压缩要 8276 µs）。
+
+硬件 sort/merge 原语（`sort_1d_pack` / `merge_exhaust_sort4`，底层是 Ascend 的
+sort32+MrgSort 族）是唯一能把 512 个索引"稠密"产出的路径。
+
+## 2. 算法结构
+
+```
+一行（columns=16896）
+├── 段 0 [0, 4096)      → sort_1d_pack → 512 proposals (value, idx)
+├── 段 1 [4096, 8192)   → 512 proposals
+├── 段 2 [8192, 12288)  → 512 proposals
+├── 段 3 [12288, 16384) → 512 proposals
+└── 段 4 [16384, 16896) → 512 proposals     ← 只有 visible 覆盖时才排
+        │
+        └── 4 路耗尽归并（merge_exhaust_sort4）→ 512
+              └── 再与第 5 段的 512 归并 → 512
+                    └── unpack_sort → 512 个 int32 索引
+```
+
+为什么是 4096：`sort_1d_pack` 的实现按 4096 元素设计（`S4096_K129_512`），
+k=512 时 UB 只要 `4*512*2 + 1024*4 + 4*512*2 = 12288` floats（48 KB）。
+（k=2048 的另一档 `S4096_K1_128_K2048` 要 144 KB，是另一条路线，见 §5。）
+
+## 3. 优化 A：持久化 grid 40 → 200
+
+```python
+# 优化前
+_PSEGMERGE_GRID = 40          # = 物理核数（40 AIV），一个核一个 CTA
+
+# 优化后
+_PSEGMERGE_GRID = 200         # k<=1024 路线：5 倍超额订阅
+_PSEGMERGE_GRID_HALF = 40     # k>1024 的半段路线必须留在 40（见 §5）
+```
+
+数据（k=512，columns=16896）：top-k **−15.5%**（668→565 µs），整个 decode
+在 rows=128/256/512 分别 **−4.9%/−5.1%/−5.3%**。三个子 kernel
+（seg_sort / merge_level / merge_final）都变快 15~24%。
+
+为什么多开 CTA 更快：tasks = rows × segs（512×5=2560）铺在 200 个 CTA 上，
+每个 CTA 的任务变短，**等待与搬运能被别的 CTA 盖住**；40 个 CTA 时每个
+CTA 要串行处理 64 个任务，尾块和等待都暴露在外。
+
+## 4. 优化 B：跳过"整段都在 n_eff 之外"的排序
+
+```python
+# 优化前：只要行是宽行，5 段全排
+if n_eff > TOPK:
+    seg_off = seg * SEG
+    ... 排 4096 元素 ...
+
+# 优化后：整段都在有效长度之外 → 只发布 nv=0，不排
+if n_eff > TOPK and seg_off < n_eff:
+    ... 排 ...
+else:
+    tl.store(nv_ptr + t, 0)     # 归并把 nv=0 当作空流
+```
+
+注意判据是 `seg_off < n_eff`（段**起点**在有效范围内）而不是"整段有效"——
+**部分有效的段必须排**，它可能含赢家。
+
+数据：top-k **−1.2~−3.0%**（rows 128~512）。比预期小得多——空段的排序在
+这个硬件上本来就很快（-inf 在排序网络里没有特殊代价），所以这是"顺手去掉白干的活"，
+不是大优化。
+
+## 5. 优化 C：k>1024 的半段路线单独限 grid
+
+k=2048 时一整段排序需要 144 KB UB，kernel 编不过；于是把每段拆成两个半段
+（2048 元素，72 KB），各自出 k 个候选再两路合并。此时**每个 CTA 的 UB 占用到
+~120 KB，没有空间给 co-resident CTA**：实测 grid≥80 直接 `vector core exception`，
+所以这条路线固定 `_PSEGMERGE_GRID_HALF = 40`。k=2048 的性能因此不变。
+
+## 6. 数据总表（rows=512，k=512，columns=16896）
+
+| 版本 | top-k 时长 |
+| --- | ---: |
+| grid=40 | 664.7 µs |
+| grid=40 + 跳过空段 | ~655 µs |
+| **grid=200 + 跳过空段** | **568.4 µs** |
+
+组成：seg_sort 397.7 / merge_final 94.4 / merge_level 63.0 / trivial 填充 20.5 µs。
+瓶颈：seg_sort 是**向量饱和**（88%），归并是 **scalar 受限**（40~64%）。
+
+## 7. 参考实现 / 对照
+
+- **CANN AscendC**（`..._service_vector_arch22.h`）：同一族做法——每行
+  `MergeSort` + `Extract`，**但排序宽度固定 2048**：
+  `virTopK = isSparseCountOver2K ? sparseCount : BASE_TOPK(2048)`。
+  这就是为什么它 `sparse_count` 从 8 扫到 2048 总时长不动（定宽 + 与 score 并行）。
+  它每个 AIV 处理 `s1BaseSize_/2 = 4` 行，我们一行一个 CTA（这个差异见 `10`）。
+- **我们的短行路由**：rows ≤ 64 时改用 `top_k_per_row_prefill` 的 TLE segsort
+  （3 个 launch，比 persistent 快 1.4~1.5×，见 `09`）。
+
+## 8. 可泛化的思想
+
+> **在专用硬件上，"用对原语"比"算法更聪明"重要；然后靠"超额订阅 + 跳过白干的活"榨干它。**
+
+- 先用硬件原语（sort32/MrgSort）搭出正确结构，再谈算法复杂度；
+- grid 不是"等于核数"最好——超额订阅（5×）能让等待互相填补，**但受 UB 限制**
+  （半段路线只能 40）；
+- 跳过"可证明无贡献"的任务（整段空），但别高估它（−1~3%）。
+
+## 9. 边界与坑
+
+- `persistent_topk` 只接受 `k ∈ {512,1024,2048}`；别的 k 会 raise。
+- segs ≤ 4 走短行路线、> 4 走 persistent；两条路线的归并调用形态不同，
+  **不要试图把两者合并**（`merge_exhaust_sort4` 只对原有调用形态稳定，见 `10`）。
+- 8 段（columns≈32768）时 segsort 结果不精确（capture 0.9978），路由已规避。

@@ -1,0 +1,78 @@
+# 02. 并行形状：行 × 页 lane 的 grid
+
+> 对应代码：`qsa_select_paged_decode.py` 里 `grid0/grid1` 的计算与
+> `_SCORE_PAGE_LANES`；`_score_programs()`。
+> 相关提交：`80ee730`（宽 batch 分页 lane）、`69ef21c`（lane 收到 2）。
+
+## 0. 一句话
+
+把 grid 从"一行一个 program"改成 **`grid0 = min(rows, cube 核数)` × `grid1 = 页 lane 数`**，
+让"行数不足"和"行之间 visible 差异大"这两种情况都不会让 cube 空转。
+
+## 1. 优化前（只有 `grid = (rows,)`）
+
+```python
+grid = (rows,)          # 一行一个 program
+# 问题 1：rows=1 时只有一个核在干活，另外 19 个 cube 全空
+# 问题 2：rows=512 但每行 visible 在 [8192, 16896] 波动时，
+#         行与行之间时长差最多 2×，最后一批 program 里少数行决定总时长
+```
+
+## 2. 优化后
+
+```python
+cores = _score_programs(index)            # 910B 上实测饱和于 20（cube 核数）
+grid0 = min(rows, cores)                  # 行方向先铺满核
+# rows >= cores：每行再拆 _SCORE_PAGE_LANES 条页流（=2）
+# rows <  cores：按 cores // rows 拆，让一行也能用满设备
+grid1 = _SCORE_PAGE_LANES if rows >= cores else max(1, cores // grid0)
+grid = (grid0, grid1)
+```
+
+kernel 里对应：
+
+```python
+page_stride = tl.num_programs(1)          # 页 lane 数
+lane_page = tl.program_id(1)              # 本 program 的 lane 号
+for tile in tl.range(lane_page, num_tiles, page_stride, ...):
+    # 交错取页：lane 0 拿 0,2,4…；lane 1 拿 1,3,5…
+```
+
+**为什么是"交错"而不是"连续切段"？** 连续切段（lane 0 拿前 1/2 页、lane 1 拿后 1/2）
+在行与行 visible 不同时会失衡更严重；实测连续切段（flat `(row, chunk)` 映射）
+在生产分布上 **回退 14~29%**。交错取页让每条 lane 的页数最多差 1。
+
+## 3. 数据
+
+- `rows=1` 时若强行开 40 个 program（grid0=40）会 **0.84×** 回退，所以 `grid0` 必须
+  `min(rows, cores)`；小 batch 用 `grid1` 补满。
+- 页 lane（M=16 时代，bf16）：1→4 lane 在 256+ 行时 **−6~8%**。
+- M 收窄后重扫（本手册写作时）：**bf16 和 int8 的最优点都变成 2**
+  （bf16 4→2：rows=128/512 −4.7%/−1.8%；int8 1→2：−6.6%/−3.9%；lane=8 是 +20%）。
+- 为什么 int8 以前是 1 条 lane：它的 tile 只有 32 KiB，lane 多了反而排队；
+  M 收窄后每 lane 的 epilogue 变轻，2 条才划算。
+
+## 4. 参考实现 / 对照
+
+- **CANN AscendC**：`blockDim = CalcTschBlockDim(aivNum, aicNum, aivNum)`，
+  它把**一次调用**摊到所有核上，靠 `SplitCoreInfo`（`s2Start/s2End/gS1Start/gS1End`）
+  把 s1/s2 两个维度切给每个核——本质也是"行/页两维切分"。
+  它的 vector 侧再按 `blockId_ % 2` 把行分给 2 个 AIV（这个我们学不了，见 `10`）。
+- **我们的 prefill**：`grid = (grid0, max(1, programs // grid0))`，同一套思路。
+
+## 5. 可泛化的思想
+
+> **并行维度要"两段式"：先按最粗的资源（核数）铺，再按数据维度切细，且切细要交错。**
+
+- 第一维用 `min(工作项数, 核数)`，避免"核比活多"时的空转；
+- 第二维（数据切分）用**交错**而不是连续，天然均衡；
+- 切分的粒度要跟着"每份工作的固定开销"变——M 收窄让每页固定开销变小，
+  最优点就从 4 条 lane 移到 2 条（`03` 里同样的现象）。
+
+## 6. 适用边界与坑
+
+- `grid1` 太大（8）会让每个 program 的页数太少，固定开销占比上升 → +20%。
+- 小 batch（rows<cores）不要用 `_SCORE_PAGE_LANES`，否则 `grid0` 会小于核数而 `grid1`
+  又去抢同一批核；此时 `cores // rows` 才是对的。
+- 交错页的代价是 `tile` 上的 `//`/`%`（取页号、页内偏移）——这两个是标量除，
+  在 `TILES_PER_PAGE=1` 时编译器能约掉；如果页宽不是 2 的幂要注意它们变贵。
