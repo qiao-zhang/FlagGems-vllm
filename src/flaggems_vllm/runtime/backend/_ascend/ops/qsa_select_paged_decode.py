@@ -88,6 +88,16 @@ _SCORE_NUM_WARPS = 4
 # 128 1.17x, 512 1.22x; unroll 8 regresses at 512, 16 fails to compile.
 # Two program waves (40) are NOT adopted here: rows=1 regresses 0.84x.
 _SCORE_UNROLL = 4
+# int8 wants a deeper page loop: its tile is half the bytes and its epilogue is
+# heavier, so more pages in flight pay off.  Re-tuned after the dot M dropped to
+# 4 heads (the old tuning assumed M=16 and a 4x larger epilogue); interleaved
+# A/B at rows=128/512: bf16 unroll=4 keeps -3.6~-4.7% from num_stages=1, int8
+# unroll=8 + num_stages=1 is -5.6~-5.7%.  unroll=8 with the default num_stages
+# is +25% for bf16, so the two knobs must move together.
+_SCORE_UNROLL_INT8 = 8
+# Explicit pipeline depth: the compiler default is 2, but after the M change
+# num_stages=1 is faster at every row count measured (1/8/32/53/64/128/512).
+_SCORE_NUM_STAGES = 1
 # Largest head count the score kernel serves (the dot's M must cover it).
 _SCORE_MAX_HEADS = 16
 # Dot M used when the device has not been verified to accept M < 16.
@@ -689,9 +699,10 @@ def qsa_select_paged_decode(
             BLOCK_N=block_n,
             BLOCK_D=block_d,
             WITH_SCALE=is_int8,
-            UNROLL=_SCORE_UNROLL,
+            UNROLL=_SCORE_UNROLL_INT8 if is_int8 else _SCORE_UNROLL,
             INTERIOR_UNMASKED=interior_unmasked,
             num_warps=_SCORE_NUM_WARPS,
+            num_stages=_SCORE_NUM_STAGES,
         )
         _select_topk(
             logits,
