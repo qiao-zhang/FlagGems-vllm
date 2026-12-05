@@ -412,8 +412,11 @@ bf16 和 int8 都编不过，bishengir 报：
   （低于它 grouped 反而 +5%）。
 - 关掉 `disable_auto_inject_block_sync` 可以拿到 **−15%**（512 行 1321 µs），
   但**结果是错的**（capture 0.36）：cube 写 workspace 和 vector 读取发生竞争。
-  要正确地重叠必须手写 `sync_block_set/wait`，而
-  `sort_1d_pack + sync_block + tl.dot` 需要 `PATCH_V4`（`12.2`）。
+- 手写 `sync_block_set/wait`（双缓冲 + 4 个事件；`PATCH_V4=1`）试过：
+  rows=64 时**结果精确**（512/512 与旧路径完全一致），但宽 batch 直接
+  `aicore execution timed out`（组被 `visible` 跳过时信号量计数对不上，或缺
+  `sync_block_all` 收尾）。要吃到这 −15% 还需要把 handshake 调对
+  （或改用 AscendC），不是再接几行代码的事。
 - 端到端：bf16 kernel 均值 **0.724 → 0.733**（rows 320/512 −5~−9%），int8 不变
   （分组路径只接 bf16）。
 
