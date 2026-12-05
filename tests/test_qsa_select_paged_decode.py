@@ -302,6 +302,53 @@ def test_qsa_select_paged_decode_accuracy(shape, topk_cfg, topk_path, monkeypatc
     assert_score_capture(block_indices, scores, block_topk, min_ratio=1 - 1e-4)
 
 
+@pytest.mark.qsa_select_paged_decode
+@pytest.mark.skipif(device != "npu", reason="Ascend grouped path")
+def test_qsa_select_paged_decode_grouped_path(monkeypatch):
+    """Page-192 / 9-group shape exercises the grouped score+select path.
+
+    The production gate only enables it for wide batches, so lower the row
+    threshold here to cover the same kernel with a cheap batch.
+    """
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
+    )
+    if not mod._GROUPED_ENABLED:
+        pytest.skip("TLE custom ops unavailable in this build")
+    monkeypatch.setattr(mod, "_GROUPED_MIN_ROWS", 1)
+    if mod._grouped_geometry(8, 16896, 192, 1, 512, False, True) is None:
+        pytest.skip("grouped geometry unavailable in this build")
+    calls = []
+    real = mod._run_grouped_score_select
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_run_grouped_score_select", counted)
+    token_topk, compress_ratio = 2048, 4
+    block_topk = token_topk // compress_ratio
+    args = make_inputs(
+        8,
+        1,
+        4,
+        88,
+        token_topk,
+        compress_ratio,
+        torch.bfloat16,
+        seed=1234,
+        page_size=192,
+        num_blocks=2712,
+    )
+    qsa_select_paged_decode(*args)
+    assert calls, "grouped path was not taken"
+    assert_structural(args[-1], args[3])
+    scores = reference_scores(args)
+    assert_score_capture(args[-1], scores, block_topk, min_ratio=1 - 1e-4)
+
+
 @pytest.mark.skipif(device != "npu", reason="Ascend routing rule")
 @pytest.mark.parametrize(
     "columns,safe",

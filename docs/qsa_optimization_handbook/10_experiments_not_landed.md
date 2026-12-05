@@ -387,14 +387,35 @@ bf16 和 int8 都编不过，bishengir 报：
 
 - **capture ratio 0.999990**（512/512 个索引、无重复）——bf16 存 relu 乘积带来的
   近阈值翻转在测试的 `1e-4` 容差内；int8 用 int32 乘积会更精确。
-- 关键点：**排序确实被藏住了**——grouped 比"逐页存 score"的 score-only 还快
-  （2361 < 2659），因为 per-page 的 cube↔vector 握手变成了 per-group。
+- 注意：这个原型里的 "score only" 基线是**没有 unroll 的慢版本**（88 页 2659 µs），
+  所以 −22% 里有一部分是基线偏慢造成的；生产 kernel（unroll + 2 条页 lane）同形状
+  只要约 1480 µs。真实收益见下面的生产化结果。
 
 **merge 的坑**：9 路超过共享 merge kernel 的安全上限（它只对 ≤7 路正确，8 路是
 已知的不精确情形），而"一个 kernel 三级归并"直接 `vector core exception`。原型把
 它拆成两个 kernel：`merge_pairs`（0–3、4–7 各 4 路 → 两个 SA）+
 `merge_final`（SA1、SA2、第 9 组，3 路 → 最终），两个都只用 ≤4 路调用，正确且只多
 ~50 µs。
+
+**生产化结果（2026-12-05，接进 `qsa_select_paged_decode` dispatch）**：
+
+| rows | 现状（score+segsort） | grouped（auto sync） | 差 |
+| ---: | ---: | ---: | ---: |
+| 512 | 1588 µs | 1509 µs | **−5.0%** |
+| 320 | 1000 µs | 990 µs | −1.0% |
+| 256 | 811 µs | 791 µs | −2.5% |
+| 128 | 453 µs | 454 µs | +0.2% |
+| 64 | 262 µs | 262 µs | 0% |
+
+- 自动 sync 下**组内排序没有藏住**：sort 约 400 µs 仍串在关键路径上，收益只剩
+  "省掉独立 topk 的启动/读写"那一小截，大 batch ~5%。门槛因此定在 **256 行**
+  （低于它 grouped 反而 +5%）。
+- 关掉 `disable_auto_inject_block_sync` 可以拿到 **−15%**（512 行 1321 µs），
+  但**结果是错的**（capture 0.36）：cube 写 workspace 和 vector 读取发生竞争。
+  要正确地重叠必须手写 `sync_block_set/wait`，而
+  `sort_1d_pack + sync_block + tl.dot` 需要 `PATCH_V4`（`12.2`）。
+- 端到端：bf16 kernel 均值 **0.724 → 0.733**（rows 320/512 −5~−9%），int8 不变
+  （分组路径只接 bf16）。
 
 ### 10.12.3 为什么不用 4096 宽的组（8 路以内）
 
@@ -416,8 +437,8 @@ ub overflow, requires 1867776 bits while 1572864 bits available   # 228 KiB / 19
 - TLE 的**同步**和**自定义算子**在本机都能用；之前"完全不可用"的结论只对
   `dsa.alloc(UB)` 那一种写法成立（`12.1`）；
 - 单 buffer 的 L1 copy 只值 **~2%**，双 buffer 没有额外收益；后端编译选项全是噪声；
-- **分组融合（score + 组内 sort）在 bf16 原型上 −22%，capture 0.999990**：
-  score 2659 + segsort 570 = 3229 µs → grouped 2361 + merge 110 = 2514 µs；
+- **分组融合已接进生产**（bf16，rows ≥ 256）：自动 sync 下把 score+select 从
+  1588 → 1509 µs（−5%）；真正的重叠需要手写同步（−15%）+ `PATCH_V4`；
 - 生产化需要做的事（按顺序）：
   1. 在 `qsa_select_paged_decode` 里加"分组"分支：GM workspace
      `[rows, 4, columns]`（bf16 2 字节 / int8 4 字节 int32），组宽 1920 列；

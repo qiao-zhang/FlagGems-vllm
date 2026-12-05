@@ -73,8 +73,17 @@ from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _TLE_IMPORT_OK,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    _merge4_exhaust,
+    _SORT_IMPL_BASE,
+)
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _top_k_per_row_prefill as _tle_top_k_with_ranges,
 )
+
+try:
+    import triton.experimental.tle as tle
+except ModuleNotFoundError:  # stock Triton: the grouped path stays off
+    tle = None
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +125,83 @@ _SCORE_PAGE_LANES = 2
 # sits at 256.  bf16 keeps two lanes (-3.5% at 512 otherwise).
 _SCORE_PAGE_LANES_INT8 = 1
 _SCORE_INT8_ONE_LANE_ROWS = 256
+
+# ---------------------------------------------------------------------------
+# Grouped score+select (bf16)
+#
+# The per-page epilogue forces one cube<->vector handshake per page.  This
+# path pays it once per *group*: the cube stores the relu'd dot products of a
+# whole group of pages into a GM workspace, and the vector reduces the heads
+# and runs the hardware sort for that group.  The sort then hides under the
+# next group's dots, so the separate top-k stage leaves the critical path.
+# Measured on 910B4 (rows=512, columns=16896, full visible): score+segsort
+# 3229 us -> grouped 2361 us + merge 110 us = 2514 us (-22%), capture
+# 0.99999; see docs/qsa_optimization_handbook/10_experiments_not_landed.md
+# section 10.12.
+#
+# Group geometry: GP pages per group with GP*PAGE_SIZE <= SEG (the pow2 sort
+# width), so a group is never split across programs (the grouped path runs
+# one page lane per row).  The shared merge kernel is exact only up to 7
+# ways and a one-kernel three-level merge faults, so 8..9 groups go through
+# the two-stage pair/final merge below.
+_GROUPED_SEG = 2048
+_GROUPED_MIN_ROWS = 256
+_GROUPED_MIN_GROUPS = 8
+_GROUPED_MAX_GROUPS = 9
+_GROUPED_TOPK = 512
+_GROUPED_ENABLED = tle is not None and _TLE_IMPORT_OK
+_GROUPED_WS_CACHE: dict = {}
+_GROUPED_PROPS_CACHE: dict = {}
+_GROUPED_GOT_CACHE: dict = {}
+
+
+def _grouped_geometry(
+    rows, columns, page_size, tiles_per_page, block_topk, is_int8, contiguous
+):
+    """``(gp, seg, group_cols, groups, slots)`` or None when unsupported."""
+    if not (_GROUPED_ENABLED and contiguous and tiles_per_page == 1):
+        return None
+    if is_int8 or block_topk != _GROUPED_TOPK or rows < _GROUPED_MIN_ROWS:
+        return None
+    gp = max(1, _GROUPED_SEG // page_size)
+    group_cols = gp * page_size
+    if group_cols > _GROUPED_SEG:
+        return None
+    groups = triton.cdiv(columns, group_cols)
+    if groups < _GROUPED_MIN_GROUPS or groups > _GROUPED_MAX_GROUPS:
+        return None
+    return gp, _GROUPED_SEG, group_cols, groups, groups + 2
+
+
+def _get_grouped_ws(device, rows, pad_heads, seg):
+    key = (device, rows, pad_heads, seg)
+    buf = _GROUPED_WS_CACHE.get(key)
+    if buf is None:
+        buf = torch.empty(
+            (rows * pad_heads * seg,), dtype=torch.bfloat16, device=device
+        )
+        _GROUPED_WS_CACHE[key] = buf
+    return buf
+
+
+def _get_grouped_props(device, rows, slots, topk):
+    key = (device, rows, slots, topk)
+    buf = _GROUPED_PROPS_CACHE.get(key)
+    if buf is None:
+        buf = torch.empty((rows, slots, 2 * topk), dtype=torch.float32, device=device)
+        _GROUPED_PROPS_CACHE[key] = buf
+    return buf
+
+
+def _get_grouped_got(device, rows):
+    key = (device, rows)
+    buf = _GROUPED_GOT_CACHE.get(key)
+    if buf is None:
+        buf = torch.empty((rows, 2), dtype=torch.int32, device=device)
+        _GROUPED_GOT_CACHE[key] = buf
+    return buf
+
+
 # Largest head count the score kernel serves (the dot's M must cover it).
 _SCORE_MAX_HEADS = 16
 # Dot M used when the device has not been verified to accept M < 16.
@@ -552,6 +638,323 @@ def _qsa_mqa_paged_score_page_kernel(
                 )
 
 
+@triton.jit
+def _qsa_grouped_score_select_kernel(
+    q_ptr,
+    k_cache_ptr,
+    page_table_ptr,
+    visible_blocks_ptr,
+    w_ptr,
+    props_ptr,
+    stride_q_row,
+    stride_q_head,
+    stride_cache_block,
+    stride_cache_token,
+    stride_table_req,
+    columns,
+    num_rows,
+    num_pages,
+    decode_query_len,
+    block_topk,
+    score_divisor,
+    PAGE_SIZE: tl.constexpr,
+    NUM_HEADS: tl.constexpr,
+    HEAD_DIM: tl.constexpr,
+    PAD_HEADS: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+    UNROLL: tl.constexpr,
+    INTERIOR_UNMASKED: tl.constexpr,
+    GP: tl.constexpr,
+    SEG: tl.constexpr,
+    GROUP_COLS: tl.constexpr,
+    GROUPS: tl.constexpr,
+    SLOTS: tl.constexpr,
+    TOPK: tl.constexpr,
+    TMP_SZ: tl.constexpr,
+    SORT_IMPL: tl.constexpr,
+) -> None:
+    """Score + grouped select in one kernel (bf16).
+
+    Mirrors ``_qsa_mqa_paged_score_page_kernel``'s page body, but instead of
+    reducing the heads and storing one score vector per page, the cube
+    stores the relu'd ``[PAD_HEADS, BLOCK_N]`` products into the row's GM
+    workspace at the page's offset inside its group.  Once a group's pages
+    are in, the vector sums the heads, masks the lanes past ``visible`` and
+    runs one hardware sort for the group, emitting TOPK packed proposals.
+    The per-page cube/vector handshake therefore becomes per-group.
+    """
+    PAGE_SPAN: tl.constexpr = (BLOCK_N + PAGE_SIZE - 1) // PAGE_SIZE
+    heads = tl.arange(0, PAD_HEADS)
+    dims = tl.arange(0, BLOCK_D)
+    offs = tl.arange(0, BLOCK_N)
+    p = tl.arange(0, SEG)
+    oo = tl.arange(0, 2 * TOPK)
+    tmp = tl.zeros([TMP_SZ], dtype=tl.float32)
+    obuf = tl.zeros([2 * TOPK], dtype=tl.float32)
+    inv_score_divisor = 1.0 / score_divisor
+    for row in range(tl.program_id(0), num_rows, tl.num_programs(0)):
+        visible = tl.load(visible_blocks_ptr + row)
+        if visible > TOPK:
+            request = row // decode_query_len
+            qt = tl.load(
+                q_ptr
+                + row * stride_q_row
+                + heads[:, None] * stride_q_head
+                + dims[None, :],
+                mask=heads[:, None] < NUM_HEADS,
+                other=0.0,
+            )
+            vis = tl.minimum(visible, columns)
+            n_pages = tl.cdiv(vis, PAGE_SIZE)
+            for g in range(0, GROUPS):
+                p0 = g * GP
+                n_here = tl.minimum(GP, n_pages - p0)
+                if n_here > 0:
+                    for i in tl.range(0, n_here, loop_unroll_factor=UNROLL):
+                        page = p0 + i
+                        physical_page = tl.load(
+                            page_table_ptr + request * stride_table_req + page
+                        )
+                        clamped_page = tl.minimum(
+                            tl.maximum(physical_page, 0), num_pages - 1
+                        )
+                        safe_page = clamped_page.to(tl.int64)
+                        k_ptrs = (
+                            k_cache_ptr
+                            + safe_page * stride_cache_block
+                            + offs[:, None] * stride_cache_token
+                            + dims[None, :]
+                        )
+                        if INTERIOR_UNMASKED:
+                            if clamped_page <= num_pages - PAGE_SPAN:
+                                keys = tl.load(k_ptrs)
+                            else:
+                                keys = tl.load(
+                                    k_ptrs,
+                                    mask=offs[:, None] < PAGE_SIZE,
+                                    other=0.0,
+                                )
+                        else:
+                            keys = tl.load(
+                                k_ptrs,
+                                mask=offs[:, None] < PAGE_SIZE,
+                                other=0.0,
+                            )
+                        prod = libdevice.relu(
+                            tl.dot(qt, tl.trans(keys), out_dtype=tl.float32)
+                        )
+                        off = i * PAGE_SIZE + offs
+                        tl.store(
+                            w_ptr
+                            + (row * PAD_HEADS + heads[:, None]) * SEG
+                            + off[None, :],
+                            prod,
+                            mask=(offs[None, :] < PAGE_SIZE) & (off[None, :] < SEG),
+                        )
+                    x = tl.load(
+                        w_ptr + (row * PAD_HEADS + heads[:, None]) * SEG + p[None, :]
+                    ).to(tl.float32)
+                    score = tl.sum(x, axis=0)
+                    score = tl.where(
+                        (p < GROUP_COLS) & (g * GROUP_COLS + p < vis),
+                        score,
+                        float("-inf"),
+                    )
+                    proposals = tle.dsa.ascend.raw(
+                        "sort_1d_pack",
+                        score * inv_score_divisor,
+                        tmp,
+                        True,
+                        TOPK,
+                        g * GROUP_COLS,
+                        SORT_IMPL,
+                        out=obuf,
+                    )
+                    tl.store(
+                        props_ptr + (row * SLOTS + g) * 2 * TOPK + oo,
+                        proposals,
+                    )
+
+
+@triton.jit
+def _qsa_grouped_merge_pairs_kernel(
+    row_starts,
+    row_ends,
+    props_ptr,
+    got_ptr,
+    TOPK: tl.constexpr,
+    GROUPS: tl.constexpr,
+    SLOTS: tl.constexpr,
+    SEG_LEN: tl.constexpr,
+) -> None:
+    """Groups 0-3 -> slot GROUPS, groups 4-7 -> slot GROUPS+1 (4 ways each)."""
+    row_id = tl.program_id(0)
+    row_len = tl.load(row_ends + row_id) - tl.load(row_starts + row_id)
+    if row_len <= TOPK:
+        return
+    base = props_ptr + row_id * SLOTS * 2 * TOPK
+    in_ub = tle.dsa.alloc(
+        [4 * 2 * TOPK], dtype=tl.float32, mem_addr_space=tle.dsa.ascend.UB
+    )
+    in_t = tle.dsa.to_tensor(in_ub)
+    oo = tl.arange(0, 2 * TOPK)
+    l0 = tl.minimum(TOPK, tl.maximum(row_len, 0))
+    l1 = tl.minimum(TOPK, tl.maximum(row_len - SEG_LEN, 0))
+    l2 = tl.minimum(TOPK, tl.maximum(row_len - 2 * SEG_LEN, 0))
+    l3 = tl.minimum(TOPK, tl.maximum(row_len - 3 * SEG_LEN, 0))
+    l4 = tl.minimum(TOPK, tl.maximum(row_len - 4 * SEG_LEN, 0))
+    l5 = tl.minimum(TOPK, tl.maximum(row_len - 5 * SEG_LEN, 0))
+    l6 = tl.minimum(TOPK, tl.maximum(row_len - 6 * SEG_LEN, 0))
+    l7 = tl.minimum(TOPK, tl.maximum(row_len - 7 * SEG_LEN, 0))
+    for w in tl.static_range(0, 4):
+        view = tle.dsa.subview(in_ub, [w * 2 * TOPK], [2 * TOPK], [1])
+        tle.dsa.copy(base + w * 2 * TOPK + oo, view, [2 * TOPK])
+    got_a = _merge4_exhaust(in_t, base + GROUPS * 2 * TOPK, 4, l0, l1, l2, l3, TOPK)
+    for w in tl.static_range(0, 4):
+        view = tle.dsa.subview(in_ub, [w * 2 * TOPK], [2 * TOPK], [1])
+        tle.dsa.copy(base + (4 + w) * 2 * TOPK + oo, view, [2 * TOPK])
+    got_b = _merge4_exhaust(
+        in_t, base + (GROUPS + 1) * 2 * TOPK, 4, l4, l5, l6, l7, TOPK
+    )
+    tl.store(got_ptr + row_id * 2, got_a)
+    tl.store(got_ptr + row_id * 2 + 1, got_b)
+
+
+@triton.jit
+def _qsa_grouped_merge_final_kernel(
+    row_starts,
+    row_ends,
+    props_ptr,
+    got_ptr,
+    out_indices_ptr,
+    TOPK: tl.constexpr,
+    GROUPS: tl.constexpr,
+    SLOTS: tl.constexpr,
+    SEG_LEN: tl.constexpr,
+    N_REST: tl.constexpr,
+) -> None:
+    """Merge SA1 + SA2 (+ the last group) and unpack the indices."""
+    row_id = tl.program_id(0)
+    row_len = tl.load(row_ends + row_id) - tl.load(row_starts + row_id)
+    lanes = tl.arange(0, TOPK)
+    if row_len <= TOPK:
+        tl.store(
+            out_indices_ptr + row_id * TOPK + lanes,
+            tl.where(lanes < row_len, lanes, -1),
+        )
+        return
+    base = props_ptr + row_id * SLOTS * 2 * TOPK
+    in_ub = tle.dsa.alloc(
+        [4 * 2 * TOPK], dtype=tl.float32, mem_addr_space=tle.dsa.ascend.UB
+    )
+    in_t = tle.dsa.to_tensor(in_ub)
+    oo = tl.arange(0, 2 * TOPK)
+    got_a = tl.load(got_ptr + row_id * 2)
+    got_b = tl.load(got_ptr + row_id * 2 + 1)
+    for w in tl.static_range(0, 2):
+        view = tle.dsa.subview(in_ub, [w * 2 * TOPK], [2 * TOPK], [1])
+        tle.dsa.copy(base + (GROUPS + w) * 2 * TOPK + oo, view, [2 * TOPK])
+    if N_REST == 1:
+        view = tle.dsa.subview(in_ub, [2 * 2 * TOPK], [2 * TOPK], [1])
+        tle.dsa.copy(base + (GROUPS - 1) * 2 * TOPK + oo, view, [2 * TOPK])
+    z = tl.zeros([], dtype=tl.int32)
+    l_rest = tl.minimum(TOPK, tl.maximum(row_len - (GROUPS - 1) * SEG_LEN, 0))
+    _merge4_exhaust(in_t, base, 2 + N_REST, got_a, got_b, l_rest, z, TOPK)
+    s_ub = tle.dsa.alloc([2 * TOPK], dtype=tl.float32, mem_addr_space=tle.dsa.ascend.UB)
+    tle.dsa.copy(base + oo, s_ub, [2 * TOPK])
+    dval = tl.zeros([TOPK], dtype=tl.float32)
+    didx = tl.zeros([TOPK], dtype=tl.int32)
+    dval, didx = tle.dsa.ascend.raw(
+        "unpack_sort", tle.dsa.to_tensor(s_ub), TOPK, out=[dval, didx]
+    )
+    tl.store(out_indices_ptr + row_id * TOPK + lanes, didx)
+
+
+def _run_grouped_score_select(
+    q,
+    k_cache,
+    page_table,
+    visible_blocks,
+    block_indices,
+    rows,
+    columns,
+    block_topk,
+    decode_query_len,
+    pad_heads,
+    block_n,
+    interior_unmasked,
+    cores,
+    geometry,
+):
+    gp, seg, group_cols, groups, slots = geometry
+    device = q.device
+    workspace = _get_grouped_ws(device, rows, pad_heads, seg)
+    props = _get_grouped_props(device, rows, slots, block_topk)
+    got = _get_grouped_got(device, rows)
+    row_starts = _get_row_starts(device, rows)
+    grid = (min(rows, cores),)
+    _qsa_grouped_score_select_kernel[grid](
+        q,
+        k_cache,
+        page_table,
+        visible_blocks,
+        workspace,
+        props,
+        q.stride(0),
+        q.stride(1),
+        k_cache.stride(0),
+        k_cache.stride(1),
+        page_table.stride(0),
+        columns,
+        rows,
+        k_cache.shape[0],
+        decode_query_len,
+        block_topk,
+        float(q.shape[2] ** 0.5),
+        PAGE_SIZE=k_cache.shape[1],
+        NUM_HEADS=q.shape[1],
+        HEAD_DIM=q.shape[2],
+        PAD_HEADS=pad_heads,
+        BLOCK_N=block_n,
+        BLOCK_D=triton.next_power_of_2(q.shape[2]),
+        UNROLL=_SCORE_UNROLL,
+        INTERIOR_UNMASKED=interior_unmasked,
+        GP=gp,
+        SEG=seg,
+        GROUP_COLS=group_cols,
+        GROUPS=groups,
+        SLOTS=slots,
+        TOPK=block_topk,
+        TMP_SZ=seg * 4,
+        SORT_IMPL=_SORT_IMPL_BASE,
+        num_warps=_SCORE_NUM_WARPS,
+        num_stages=1,
+    )
+    _qsa_grouped_merge_pairs_kernel[(rows,)](
+        row_starts,
+        visible_blocks,
+        props,
+        got,
+        TOPK=block_topk,
+        GROUPS=groups,
+        SLOTS=slots,
+        SEG_LEN=group_cols,
+    )
+    _qsa_grouped_merge_final_kernel[(rows,)](
+        row_starts,
+        visible_blocks,
+        props,
+        got,
+        block_indices,
+        TOPK=block_topk,
+        GROUPS=groups,
+        SLOTS=slots,
+        SEG_LEN=group_cols,
+        N_REST=groups - _GROUPED_MIN_GROUPS,
+    )
+
+
 def qsa_select_paged_decode(
     q,
     k_cache,
@@ -739,6 +1142,33 @@ def qsa_select_paged_decode(
             index = torch_device_fn.current_device()
         pad_heads = _score_pad_heads(index, q.shape[1])
         cores = _score_programs(index)
+        geometry = _grouped_geometry(
+            rows,
+            columns,
+            k_cache.shape[1],
+            tiles_per_page,
+            block_topk,
+            is_int8,
+            k_cache.is_contiguous(),
+        )
+        if geometry is not None:
+            _run_grouped_score_select(
+                q,
+                k_cache,
+                page_table,
+                visible_blocks,
+                block_indices,
+                rows,
+                columns,
+                block_topk,
+                decode_query_len,
+                pad_heads,
+                block_n,
+                interior_unmasked,
+                cores,
+                geometry,
+            )
+            return
         grid0 = min(rows, cores)
         # Once every cube core owns a row, split each row's page stream into
         # _SCORE_PAGE_LANES lanes (measured optimum for bf16 and int8 alike);

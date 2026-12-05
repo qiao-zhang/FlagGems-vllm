@@ -194,7 +194,7 @@ CANN 的"并行"是**单个 MIX kernel 内 AIC 与 AIV 的并行**，不是多�
 | 杠杆 | 预计收益 | 风险 | 备注 |
 | --- | ---: | --- | --- |
 | 选择融合（sort+merge 一个 kernel，`a981b5d` 原型） | topk 512 行 1.06× → 整体 +2~3% | 高 | 只在 4 段可用；decode 的 5 段在 kernel 内两次归并直接 `vector core exception`（`10.2`） |
-| **选择融合进 score kernel（PR #1114 分组结构，2048 宽组）** | **原型 −22%**（score+select） | 中 | ✅ 已跑通（`10.12`）：score 2659+segsort 570=3229 µs → grouped 2361+merge 110=**2514 µs**，capture 0.999990；待生产化（9 路用两段式归并） |
+| **选择融合进 score kernel（PR #1114 分组结构，2048 宽组）** | **生产 bf16 −5%**（rows≥256，均值 +0.9 点） | 中 | ✅ 已接进 dispatch（`10.12`）：auto sync 下 sort 仍串行；关掉 auto sync 能到 −15% 但结果错，正确重叠需手写 `sync_block` + `PATCH_V4` |
 | 4096 宽组（≤8 路） | — | — | ❌ UB 228 KiB > 192 KiB（`10.12.3`） |
 | TLE L1 copy（GM→L1 直供 dot） | score −2% | 低 | 可编可用，但只值 2%（`10.12`） |
 | score 微调（page lanes / unroll / grid） | 1~3% | 低 | 已扫完；2026-12-05 只拿到 int8 rows≥256 的 1 条 lane（−0.6~−4.2%） |
