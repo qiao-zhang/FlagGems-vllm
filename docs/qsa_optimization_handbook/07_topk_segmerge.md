@@ -95,6 +95,7 @@ k=2048 时一整段排序需要 144 KB UB，kernel 编不过；于是把每段�
 | grid=40 | 664.7 µs |
 | grid=40 + 跳过空段 | ~655 µs |
 | **grid=200 + 跳过空段** | **568.4 µs** |
+| QSA 私有共享 segsort（rows>64，3 launch） | **457 µs** |
 
 组成：seg_sort 397.7 / merge_final 94.4 / merge_level 63.0 / trivial 填充 20.5 µs。
 瓶颈：seg_sort 是**向量饱和**（88%），归并是 **scalar 受限**（40~64%）。
@@ -108,6 +109,19 @@ k=2048 时一整段排序需要 144 KB UB，kernel 编不过；于是把每段�
   它每个 AIV 处理 `s1BaseSize_/2 = 4` 行，我们一行一个 CTA（这个差异见 `10`）。
 - **我们的短行路由**：rows ≤ 64 时改用 `top_k_per_row_prefill` 的 TLE segsort
   （3 个 launch，比 persistent 快 1.4~1.5×，见 `09`）。
+- **扩展到所有行（QSA 私有调用）**：rows > 64 时共享管线会切到 ~11 launch 的
+  threshold，所以过去交给 persistent（4 launch）。现在 QSA 直接调同一个
+  `_run_segsort_route`（pad + sort + merge，3 launch），guard 是 `k==512`、
+  `segs<=7`（8 段不精确）、props ≤ 96 MB，失败自动回退 persistent：
+
+  | topk-only（cols=16896） | persistent | 共享 segsort |
+  | --- | ---: | ---: |
+  | rows=128 | 186 us | **130 us** |
+  | rows=512 | 574 us | **457 us** |
+
+  整算子：kernel bf16 **0.692→0.724**、int8 **0.854→0.891**；
+  operator bf16 **0.461→0.501**（rows=128 778→619 us，512 1707→1516 us）。
+  rows≤64 不变。
 
 ## 8. 可泛化的思想
 
@@ -124,3 +138,6 @@ k=2048 时一整段排序需要 144 KB UB，kernel 编不过；于是把每段�
 - segs ≤ 4 走短行路线、> 4 走 persistent；两条路线的归并调用形态不同，
   **不要试图把两者合并**（`merge_exhaust_sort4` 只对原有调用形态稳定，见 `10`）。
 - 8 段（columns≈32768）时 segsort 结果不精确（capture 0.9978），路由已规避。
+- rows>64 走共享 segsort 是 **QSA 私有调用**（依赖 `_run_segsort_route` 这个私有
+  函数），不改共享算子的默认窗口，也不影响其它调用方；异常时置 flag 回退
+  persistent_topk。
