@@ -283,3 +283,75 @@ live = (cols < vis) & (offs_p < PAGE_SIZE) & (clamped_page == physical_page)
 decode 的 scalar **不是可压缩的大头**：它只是在等每页的访存/dot 链。
 要再快只有两条路——**更少的页**（更大 tile，被 192 KB UB 挡住）或
 **下一页的加载与当前页的 dot 重叠**（`10.3` 的 TLE 流水，被编译器挡住）。
+
+## 10. 当前生产路径的 profile（2026-12-05，grouped bf16 / 旧 int8）
+
+### 10.1 阶段账本（bf16，`do_bench_npu`，columns=16896）
+
+| rows | full | grouped kernel（score+sort） | merge | 旧路径 score | 旧路径 topk |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 1331~1395 µs | 1197~1247 µs | 95~110 µs | 1137 µs | 478 µs |
+| 128 | 408~417 µs | 348~361 µs | 34~56 µs | 314 µs | 140 µs |
+| 64 | 268 µs | 224 µs | 44 µs | 171 µs | 85 µs |
+| 8 | 55 µs | —（走旧路径） | — | 34 µs | 20 µs |
+
+- grouped 相对旧路径：512 行 **−14%**、128 行 −10%；64 行基本持平（阈值 56 附近）；
+- 组内排序只在 page loop 上多花 ~5~8%（grouped kernel 1247 vs 旧 score 1137），
+  其余收益来自"topk 不再单独占 478 µs"；
+- **merge 现在占 7~10%**（512 行 ~100 µs，128 行 ~35 µs）。
+
+### 10.2 grouped kernel 的 msprof（rows=512，bf16）
+
+| 指标 | 值 |
+| --- | ---: |
+| AIC cube（mac） | 19% |
+| AIC MTE1（L1→L0） | 60% |
+| AIC MTE2（GM→L1） | 71% |
+| AIC fixpipe | 40% |
+| AIV vec | **50%** |
+| `aic_cube_wait_ratio` | **0.92** |
+| `aic_mte1_wait_ratio` | **0.92** |
+| L2 读命中 | 88.6% |
+| GM→L1 带宽占用 | 34% |
+| K 实际搬运量 | 110 MB/block × 20 ≈ 2.2 GB / 1.1 ms ≈ **2.0 TB/s** |
+
+结论：**cube 92% 的时间在等 L1→L0 的 K tile 搬运（MTE1），整核已经贴在这条
+2 TB/s 的 roofline 上**。这也解释了为什么换页宽/组宽都动不了它：
+MTE1 的字节数 = 256 列 × 128 维 × 2 B × 页数，而 256 列里只有 192 列是有效数据
+（BLOCK_N 必须是 2 的幂），那 33% 的 padding 是 Triton 表达不了的浪费
+（masked 载入实测反而 +10%，见下）。AIV 只忙 50%，排序还有余量。
+
+### 10.3 旋钮扫描（grouped kernel，full op，rows=512 / 128）
+
+| 配置 | 512 | 128 |
+| --- | ---: | ---: |
+| base（unroll 4 / num_stages 1） | 1330.7 | 392.8 |
+| num_stages 2 / 3 | 1336.6 / 1331.3 | 397.7 / 392.8 |
+| multibuffer=True | 1335.1 | 397.2 |
+| unroll 8 / 2 | 1330.8 / 1330.2 | 392.7 / 393.0 |
+| 强制 masked 载入 | **1472.4（+10.6%）** | **428.3（+9.0%）** |
+
+即：编译期旋钮全部在噪声内（因为瓶颈是带宽不是流水），而"省字节"的 masked
+形式反而更慢（DMA 的 mask 处理开销大于省下的 25% 字节）。
+
+### 10.4 merge 的 grid（两段式归并，512/128 行）
+
+| grid | 512 行 pairs+final | 128 行 pairs+final |
+| --- | ---: | ---: |
+| = rows（原） | 110.5 µs | 35.9 µs |
+| 100 | 99.9 | **35.3** |
+| **200** | **94.4（−15%）** | 38.9 |
+| 400 | 102.7 | 57.5 |
+
+已落地：`rows >= 256` 用 200，小 batch 保持一 CTA/行（`merge_grid`）。
+512 行整算子 −1~−5%，bf16 14-shape 均值 0.785 → **0.793**。
+
+### 10.5 现在还剩什么
+
+1. **merge ~7~10%**：grid 已调到 −15%，再往下要把它和 grouped kernel 合并
+   （跨核）或减少 proposal 流量，收益 ~30~50 µs；
+2. **launch gap**：grouped + 2 个 merge = 3 个 kernel，512 行约 30~40 µs 的空隙，
+   合并 merge 两段可省一个 gap；
+3. **K 的 33% padding**：受 BLOCK_N 必须是 2 的幂限制，Triton 层无解；
+4. **int8**：仍走旧路径（score 925 + topk 450 µs），分组版实测 +7%（4 字节乘积 +
+   `k_scale` gather），需要 2 字节中间表示才能转正。

@@ -166,6 +166,11 @@ _GROUPED_SYNC_MIN_ROWS = 56  # hand-synced path: the in-group sort overlaps
 _GROUPED_MIN_GROUPS = 8
 _GROUPED_MAX_GROUPS = 9
 _GROUPED_TOPK = 512
+# Score-kernel knob for the grouped path (swept separately from the per-page
+# kernel: the group loop changes what the compiler can overlap).
+_GROUPED_UNROLL = 4
+_GROUPED_NUM_STAGES = 1
+_GROUPED_MULTIBUFFER = False
 _GROUPED_ENABLED = tle is not None and _TLE_IMPORT_OK
 # Opt-in cross-core pipeline: hand-written sync_block + per-group workspace
 # slots.  It needs the bytecode-v4 workaround (CANN 9.2.1's bishengir-opt
@@ -880,42 +885,46 @@ def _qsa_grouped_merge_pairs_kernel(
     row_ends,
     props_ptr,
     got_ptr,
+    num_rows,
     TOPK: tl.constexpr,
     GROUPS: tl.constexpr,
     SLOTS: tl.constexpr,
     SEG_LEN: tl.constexpr,
+    GRID: tl.constexpr,
 ) -> None:
     """Groups 0-3 -> slot GROUPS, groups 4-7 -> slot GROUPS+1 (4 ways each)."""
-    row_id = tl.program_id(0)
-    row_len = tl.load(row_ends + row_id) - tl.load(row_starts + row_id)
-    if row_len <= TOPK:
-        return
-    base = props_ptr + row_id * SLOTS * 2 * TOPK
+    pid = tl.program_id(0)
     in_ub = tle.dsa.alloc(
         [4 * 2 * TOPK], dtype=tl.float32, mem_addr_space=tle.dsa.ascend.UB
     )
     in_t = tle.dsa.to_tensor(in_ub)
     oo = tl.arange(0, 2 * TOPK)
-    l0 = tl.minimum(TOPK, tl.maximum(row_len, 0))
-    l1 = tl.minimum(TOPK, tl.maximum(row_len - SEG_LEN, 0))
-    l2 = tl.minimum(TOPK, tl.maximum(row_len - 2 * SEG_LEN, 0))
-    l3 = tl.minimum(TOPK, tl.maximum(row_len - 3 * SEG_LEN, 0))
-    l4 = tl.minimum(TOPK, tl.maximum(row_len - 4 * SEG_LEN, 0))
-    l5 = tl.minimum(TOPK, tl.maximum(row_len - 5 * SEG_LEN, 0))
-    l6 = tl.minimum(TOPK, tl.maximum(row_len - 6 * SEG_LEN, 0))
-    l7 = tl.minimum(TOPK, tl.maximum(row_len - 7 * SEG_LEN, 0))
-    for w in tl.static_range(0, 4):
-        view = tle.dsa.subview(in_ub, [w * 2 * TOPK], [2 * TOPK], [1])
-        tle.dsa.copy(base + w * 2 * TOPK + oo, view, [2 * TOPK])
-    got_a = _merge4_exhaust(in_t, base + GROUPS * 2 * TOPK, 4, l0, l1, l2, l3, TOPK)
-    for w in tl.static_range(0, 4):
-        view = tle.dsa.subview(in_ub, [w * 2 * TOPK], [2 * TOPK], [1])
-        tle.dsa.copy(base + (4 + w) * 2 * TOPK + oo, view, [2 * TOPK])
-    got_b = _merge4_exhaust(
-        in_t, base + (GROUPS + 1) * 2 * TOPK, 4, l4, l5, l6, l7, TOPK
-    )
-    tl.store(got_ptr + row_id * 2, got_a)
-    tl.store(got_ptr + row_id * 2 + 1, got_b)
+    for row_id in tl.range(pid, num_rows, GRID):
+        row_len = tl.load(row_ends + row_id) - tl.load(row_starts + row_id)
+        if row_len > TOPK:
+            base = props_ptr + row_id * SLOTS * 2 * TOPK
+            l0 = tl.minimum(TOPK, tl.maximum(row_len, 0))
+            l1 = tl.minimum(TOPK, tl.maximum(row_len - SEG_LEN, 0))
+            l2 = tl.minimum(TOPK, tl.maximum(row_len - 2 * SEG_LEN, 0))
+            l3 = tl.minimum(TOPK, tl.maximum(row_len - 3 * SEG_LEN, 0))
+            l4 = tl.minimum(TOPK, tl.maximum(row_len - 4 * SEG_LEN, 0))
+            l5 = tl.minimum(TOPK, tl.maximum(row_len - 5 * SEG_LEN, 0))
+            l6 = tl.minimum(TOPK, tl.maximum(row_len - 6 * SEG_LEN, 0))
+            l7 = tl.minimum(TOPK, tl.maximum(row_len - 7 * SEG_LEN, 0))
+            for w in tl.static_range(0, 4):
+                view = tle.dsa.subview(in_ub, [w * 2 * TOPK], [2 * TOPK], [1])
+                tle.dsa.copy(base + w * 2 * TOPK + oo, view, [2 * TOPK])
+            got_a = _merge4_exhaust(
+                in_t, base + GROUPS * 2 * TOPK, 4, l0, l1, l2, l3, TOPK
+            )
+            for w in tl.static_range(0, 4):
+                view = tle.dsa.subview(in_ub, [w * 2 * TOPK], [2 * TOPK], [1])
+                tle.dsa.copy(base + (4 + w) * 2 * TOPK + oo, view, [2 * TOPK])
+            got_b = _merge4_exhaust(
+                in_t, base + (GROUPS + 1) * 2 * TOPK, 4, l4, l5, l6, l7, TOPK
+            )
+            tl.store(got_ptr + row_id * 2, got_a)
+            tl.store(got_ptr + row_id * 2 + 1, got_b)
 
 
 @triton.jit
@@ -925,47 +934,50 @@ def _qsa_grouped_merge_final_kernel(
     props_ptr,
     got_ptr,
     out_indices_ptr,
+    num_rows,
     TOPK: tl.constexpr,
     GROUPS: tl.constexpr,
     SLOTS: tl.constexpr,
     SEG_LEN: tl.constexpr,
     N_REST: tl.constexpr,
+    GRID: tl.constexpr,
 ) -> None:
     """Merge SA1 + SA2 (+ the last group) and unpack the indices."""
-    row_id = tl.program_id(0)
-    row_len = tl.load(row_ends + row_id) - tl.load(row_starts + row_id)
+    pid = tl.program_id(0)
     lanes = tl.arange(0, TOPK)
-    if row_len <= TOPK:
-        tl.store(
-            out_indices_ptr + row_id * TOPK + lanes,
-            tl.where(lanes < row_len, lanes, -1),
-        )
-        return
-    base = props_ptr + row_id * SLOTS * 2 * TOPK
     in_ub = tle.dsa.alloc(
         [4 * 2 * TOPK], dtype=tl.float32, mem_addr_space=tle.dsa.ascend.UB
     )
     in_t = tle.dsa.to_tensor(in_ub)
     oo = tl.arange(0, 2 * TOPK)
-    got_a = tl.load(got_ptr + row_id * 2)
-    got_b = tl.load(got_ptr + row_id * 2 + 1)
-    for w in tl.static_range(0, 2):
-        view = tle.dsa.subview(in_ub, [w * 2 * TOPK], [2 * TOPK], [1])
-        tle.dsa.copy(base + (GROUPS + w) * 2 * TOPK + oo, view, [2 * TOPK])
-    if N_REST == 1:
-        view = tle.dsa.subview(in_ub, [2 * 2 * TOPK], [2 * TOPK], [1])
-        tle.dsa.copy(base + (GROUPS - 1) * 2 * TOPK + oo, view, [2 * TOPK])
-    z = tl.zeros([], dtype=tl.int32)
-    l_rest = tl.minimum(TOPK, tl.maximum(row_len - (GROUPS - 1) * SEG_LEN, 0))
-    _merge4_exhaust(in_t, base, 2 + N_REST, got_a, got_b, l_rest, z, TOPK)
     s_ub = tle.dsa.alloc([2 * TOPK], dtype=tl.float32, mem_addr_space=tle.dsa.ascend.UB)
-    tle.dsa.copy(base + oo, s_ub, [2 * TOPK])
-    dval = tl.zeros([TOPK], dtype=tl.float32)
-    didx = tl.zeros([TOPK], dtype=tl.int32)
-    dval, didx = tle.dsa.ascend.raw(
-        "unpack_sort", tle.dsa.to_tensor(s_ub), TOPK, out=[dval, didx]
-    )
-    tl.store(out_indices_ptr + row_id * TOPK + lanes, didx)
+    for row_id in tl.range(pid, num_rows, GRID):
+        row_len = tl.load(row_ends + row_id) - tl.load(row_starts + row_id)
+        if row_len <= TOPK:
+            tl.store(
+                out_indices_ptr + row_id * TOPK + lanes,
+                tl.where(lanes < row_len, lanes, -1),
+            )
+        else:
+            base = props_ptr + row_id * SLOTS * 2 * TOPK
+            got_a = tl.load(got_ptr + row_id * 2)
+            got_b = tl.load(got_ptr + row_id * 2 + 1)
+            for w in tl.static_range(0, 2):
+                view = tle.dsa.subview(in_ub, [w * 2 * TOPK], [2 * TOPK], [1])
+                tle.dsa.copy(base + (GROUPS + w) * 2 * TOPK + oo, view, [2 * TOPK])
+            if N_REST == 1:
+                view = tle.dsa.subview(in_ub, [2 * 2 * TOPK], [2 * TOPK], [1])
+                tle.dsa.copy(base + (GROUPS - 1) * 2 * TOPK + oo, view, [2 * TOPK])
+            z = tl.zeros([], dtype=tl.int32)
+            l_rest = tl.minimum(TOPK, tl.maximum(row_len - (GROUPS - 1) * SEG_LEN, 0))
+            _merge4_exhaust(in_t, base, 2 + N_REST, got_a, got_b, l_rest, z, TOPK)
+            tle.dsa.copy(base + oo, s_ub, [2 * TOPK])
+            dval = tl.zeros([TOPK], dtype=tl.float32)
+            didx = tl.zeros([TOPK], dtype=tl.int32)
+            dval, didx = tle.dsa.ascend.raw(
+                "unpack_sort", tle.dsa.to_tensor(s_ub), TOPK, out=[dval, didx]
+            )
+            tl.store(out_indices_ptr + row_id * TOPK + lanes, didx)
 
 
 def _run_grouped_score_select(
@@ -1029,7 +1041,8 @@ def _run_grouped_score_select(
         MANUAL_SYNC=manual,
         WS_SLOTS=groups if manual else 1,
         num_warps=_SCORE_NUM_WARPS,
-        num_stages=1,
+        num_stages=_GROUPED_NUM_STAGES,
+        multibuffer=_GROUPED_MULTIBUFFER,
         disable_auto_inject_block_sync=manual,
     )
     if manual:
@@ -1096,27 +1109,34 @@ def _run_grouped_score_select(
             _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
     else:
         launch()
-    _qsa_grouped_merge_pairs_kernel[(rows,)](
+    # Merge grid: 200 CTAs measured -15% at rows=512 (one CTA per row is 26
+    # waves); small batches keep one CTA per row (a wider grid only adds waves).
+    merge_grid = 200 if rows >= 256 else min(rows, 100)
+    _qsa_grouped_merge_pairs_kernel[(merge_grid,)](
         row_starts,
         visible_blocks,
         props,
         got,
+        rows,
         TOPK=block_topk,
         GROUPS=groups,
         SLOTS=slots,
         SEG_LEN=group_cols,
+        GRID=merge_grid,
     )
-    _qsa_grouped_merge_final_kernel[(rows,)](
+    _qsa_grouped_merge_final_kernel[(merge_grid,)](
         row_starts,
         visible_blocks,
         props,
         got,
         block_indices,
+        rows,
         TOPK=block_topk,
         GROUPS=groups,
         SLOTS=slots,
         SEG_LEN=group_cols,
         N_REST=groups - _GROUPED_MIN_GROUPS,
+        GRID=merge_grid,
     )
 
 
