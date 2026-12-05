@@ -85,6 +85,11 @@ decode 的宽度固定是 5 段，所以这条融合只能停在 4 段的原型�
 3. 与厂商的差距不在"有没有手写同步"：它的 selector/cube 分两个 service、
    K 在 L1 里 3-buffer，这些在 Triton 里没有对应表达。
 
+> 2026-12-05 更新：`sync_block_*` 在本机其实**可以**用（不需要 patch），
+> 条件是 kernel 里真有 cube/vector 工作；之前的失败来自 `tle.dsa.alloc(UB)` 与 `tl.dot`
+> 共存（见 `12.1`）。按 PR #1114 重试的完整结果（L1 copy −2%、双 buffer 无收益、
+> 分组融合撞 UB 墙）在 `10.12`。
+
 **可泛化的教训**：**流水化的收益 ∝ 被隐藏的那部分占比**。我们的每页向量尾巴太短
 （AIV vec 只占 15%），手工流水的固定成本（flag/scope）盖过了收益。
 
@@ -331,3 +336,95 @@ bf16 和 int8 都编不过，bishengir 报：
 
 **可泛化的教训**：在 UB 只有 192 KB 的硬件上，"用更宽的 tile 摊薄标量"会被
 **tile 的字节数**卡死；能摊薄的宽度上限就是"一个 page tile"（page 192 → BLOCK_N 256）。
+
+## 10.12 按 PR #1114 重试 TLE：同步能用了，但 buffer 放不下
+
+2026-12-05 按 PR #1114（`[Ascend] Add Triton-TLE paged Flash Attention`）和仓库里的
+`lightning_indexer.py` 重试 TLE 流水，结论分三层。
+
+### 10.12.1 哪些写法现在能用
+
+| 写法（都来自 PR #1114 / `lightning_indexer`） | 结果 |
+| --- | --- |
+| `tle.dsa.alloc(L1)` + `dsa.copy(block_ptr)` + `tl.dot(to_tensor(buf))` | ✅ 精确，比 `tl.load`+dot 快 **~2%**（512 行、88 页：2637→2606 µs） |
+| 两个 L1 buffer 轮流装两页、一次发两个 copy 再 dot | ✅ 但 **无收益**（2646 µs，比单 buffer 还慢） |
+| `tl.dot` + 普通张量 `sort_1d_pack` | ✅ 精确（不需要 patch） |
+| `tl.dot` + `sync_block_set/wait` | ✅ 精确（不需要 patch） |
+| `sort_1d_pack` + `sync_block` + `tl.dot` | ✅ 但需要 `PATCH_V4=1`（见 `12.2`） |
+| 后端编译选项 `multibuffer` / `enable_vf_fusion` / `enable_mixed_cv` / `tile_mix_*` / `set_workspace_multibuffer=2` | 全部 ±1% 噪声（见下表） |
+
+编译选项扫描（int8，full op，µs）：
+
+| 配置 | 512 | 256 | 128 |
+| --- | ---: | ---: | ---: |
+| baseline | 1349.8 | 692.3 | 373.7 |
+| `enable_mixed_cv` | 1346.9 | 697.8 | 373.3 |
+| `enable_vf_fusion` | 1349.3 | 698.7 | 376.0 |
+| `set_workspace_multibuffer=2` | 1404.6 | 725.9 | 386.1 |
+| `disable_auto_inject_block_sync=True` | **1104.6** | **595.0** | **321.7** |
+
+最后一行看起来是 **−16%**，但它是**错的**：关掉编译器自动插入的 block sync 后
+`tests/test_qsa_select_paged_decode.py` **93/135 失败**（cube 结果还没落到 vector
+就被覆盖）。自动 sync 是承重的，不能省。
+
+### 10.12.2 分组融合（score+select 一个 kernel）：2048 宽的组能跑，且 −22%
+
+按 PR 的结构：cube 每页算完 dot 把 **relu 后的乘积**写到 GM 的按行 workspace
+`[rows, 4, columns]`，vector 在组边界把这一组的 4 个 head 求和、pad 到 pow2 后
+`sort_1d_pack` 出 512 proposals，最后由 merge kernel 收尾。
+组按 **列** 切（10 页 = 1920 列 ≤ 2048），不要求页对齐；9 组（最后一组 8 页）。
+
+原型（`docs/qsa_tutorials/assets/qsa_grouped_select_probe.py`，bf16、full visible）：
+
+| 步骤 | 时间 |
+| --- | ---: |
+| score only（逐页存 192 个 score） | 2659 µs |
+| **grouped（score + 组内 reduce + sort）** | **2361 µs** |
+| merge（两次 ≤4 路，见下） | 110 µs |
+| **fused + merge** | **2514 µs** |
+| 现状：score + segsort | 3229 µs |
+| | **−22%** |
+
+- **capture ratio 0.999990**（512/512 个索引、无重复）——bf16 存 relu 乘积带来的
+  近阈值翻转在测试的 `1e-4` 容差内；int8 用 int32 乘积会更精确。
+- 关键点：**排序确实被藏住了**——grouped 比"逐页存 score"的 score-only 还快
+  （2361 < 2659），因为 per-page 的 cube↔vector 握手变成了 per-group。
+
+**merge 的坑**：9 路超过共享 merge kernel 的安全上限（它只对 ≤7 路正确，8 路是
+已知的不精确情形），而"一个 kernel 三级归并"直接 `vector core exception`。原型把
+它拆成两个 kernel：`merge_pairs`（0–3、4–7 各 4 路 → 两个 SA）+
+`merge_final`（SA1、SA2、第 9 组，3 路 → 最终），两个都只用 ≤4 路调用，正确且只多
+~50 µs。
+
+### 10.12.3 为什么不用 4096 宽的组（8 路以内）
+
+如果坚持"组数 ≤ 8"（共享 merge kernel 的安全区），每组要 ≥ 2112 列，排序宽度
+必须是 4096，编译期直接撞 UB：
+
+```
+ub overflow, requires 1867776 bits while 1572864 bits available   # 228 KiB / 192 KiB
+```
+
+账：K tile `[256,128]` bf16 = 64 KiB（双 buffer 128 KiB）+ sort `tmp` 12~16 k floats
+= 48~64 KiB + 组内 score `[4,4096]` = 32 KiB + 输出 4 KiB。
+`impl=1`（tmp 12288）、bf16 累加、`num_stages=1`、`multibuffer=False` 都试过，仍要
+228 KiB。**192 KiB 装不下"K tile 流水"和"宽排序工作区"这两样**，所以最终选了
+2048 宽的组 + 9 路（两段式）归并。
+
+### 10.12.4 结论与生产化清单
+
+- TLE 的**同步**和**自定义算子**在本机都能用；之前"完全不可用"的结论只对
+  `dsa.alloc(UB)` 那一种写法成立（`12.1`）；
+- 单 buffer 的 L1 copy 只值 **~2%**，双 buffer 没有额外收益；后端编译选项全是噪声；
+- **分组融合（score + 组内 sort）在 bf16 原型上 −22%，capture 0.999990**：
+  score 2659 + segsort 570 = 3229 µs → grouped 2361 + merge 110 = 2514 µs；
+- 生产化需要做的事（按顺序）：
+  1. 在 `qsa_select_paged_decode` 里加"分组"分支：GM workspace
+     `[rows, 4, columns]`（bf16 2 字节 / int8 4 字节 int32），组宽 1920 列；
+  2. 保留现有的逐页 epilogue 作为 `visible` 很小、或 workspace 申请失败时的回退；
+  3. int8 用 int32 乘积 + `q_scale`/`k_scale` 在组内 reduce 时乘（比 bf16 更精确）；
+  4. merge 用两段式（`merge_pairs` + `merge_final`，都 ≤4 路），或等共享 kernel
+     支持 8 路以上；
+  5. 端到端 A/B（14 shape × bf16/int8）后再决定是否替换默认路径。
+- 风险：workspace 多 34 MB/卡；`sort_1d_pack` + 组内 reduce 的 UB 余量很紧
+  （2048 宽时约 160 KiB），改 tile 时要重新量。

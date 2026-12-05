@@ -17,16 +17,41 @@
 | `tl.dot` + 普通张量当 src 的 `sort_1d_pack` | ❌ | 0.5 s |
 | `tl.dot` + `to_buffer(UB)`（不显式 alloc） | ❌ | ~0 s |
 
-**结论**：触发点是"TLE 方言与 `tl.dot` 共存"，与算子、buffer 大小、UB/L1、
-是否显式 alloc 都无关。**影响**：任何"把 TLE 选择/归并融进 score kernel"的方案都不可行。
+**2026-12-05 修正**：触发点比上面窄——**`tl.dot` + TLE 的 *UB* buffer 操作**
+（`tle.dsa.alloc(UB)` / `to_buffer` 到 UB）才报 `Unknown PIPE`。以下组合实测**都能编且结果正确**
+（同机、同 triton）：
 
-## 12.2 `sync_block_*` 需要 `PATCH_V4=1`
+| 组合 | 结果 |
+| --- | --- |
+| `tl.dot` + `tle.dsa.alloc(L1)` + `dsa.copy` + `to_tensor` | ✅ 逐元素一致（比 `tl.load`+dot 快 ~2%） |
+| `tl.dot` + `tle.dsa.ascend.raw("sort_1d_pack", 普通张量, …)` | ✅ 精确（sort 的 src 是普通张量） |
+| `tl.dot` + `sync_block_set/wait`（cube→vector） | ✅ maxdiff 3.8e-6 |
+| `tl.dot` + 普通张量 sort + `sync_block` | 需 `PATCH_V4=1`（见 12.2） |
+| `tl.dot` + `dsa.alloc(UB)` + `to_buffer` + sort | ❌ `LLVM ERROR: Unknown PIPE!`（加 patch 也一样） |
+
+**影响**：把选择融进 score kernel 仍然可行，只要**不把中间结果放进 TLE 的 UB buffer**
+（用 GM workspace + 普通张量即可）；代价是 buffer 预算（见 `10.12`）。
+
+## 12.2 bytecode v6：`sort_1d_pack` + `sync_block` + `dot` 需要 `PATCH_V4=1`
 
 CANN 9.2.1 的 `bishengir-opt` 读不了新版 MLIR bytecode：
 `attempting to parse a byte at the end of the bytecode`。仓库里的
 `docs/qsa_tutorials/assets/run_with_bytecode_patch.py` 把 `triton-mlir-opt` 的输出
 改写成 **bytecode version 4**，绕过去（`PATCH_V4=1`）。
-注意：它只修"解析"这一层；12.1 的 `Unknown PIPE` 是更后面的 pass，不受影响。
+
+2026-12-05 补测哪些 kernel 真的需要它：
+
+| kernel | 不加 patch | 加 patch |
+| --- | --- | --- |
+| `tl.dot` + `sync_block` | ✅ | ✅ |
+| `tl.dot` + 普通张量 `sort_1d_pack` | ✅ | ✅ |
+| **`sort_1d_pack` + `sync_block` + `tl.dot`** | ❌ bytecode v6 解析失败 | ✅ 结果正确 |
+| `tests/test_lightning_indexer.py --quick`（R1/R3/R6/R8） | R3 编译失败 | **5 passed / 1 failed(R8) / 8 skipped** |
+
+即：只有"自定义算子 + 显式同步"同时出现时才会触发 v6 bytecode；PR #1114 的
+decode 路径属于这一类，所以它在本机必须走 `PATCH_V4=1`。
+`sync_block_*` 本身**不需要** patch（前提是 kernel 里真的有 cube 工作在等——空 kernel
+里单独放一对 sync 会编不过/运行崩，这不是 API 的问题）。
 
 ## 12.3 8 段 segsort 结果不精确
 
