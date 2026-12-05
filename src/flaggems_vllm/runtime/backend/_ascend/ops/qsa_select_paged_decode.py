@@ -53,8 +53,11 @@ or it raises inside the shared op; production configs use 512/2048.
 
 import logging
 import os
+import subprocess
+import tempfile
 import warnings
 from functools import lru_cache
+from pathlib import Path
 
 import torch
 import triton
@@ -63,6 +66,8 @@ import triton.language.extra.cann.libdevice as libdevice
 
 from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK, _get_logits
 from flaggems_vllm.runtime import torch_device_fn
+
+import triton.backends.ascend.compiler as _ascend_compiler
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     SEGSORT_MAX_VOCAB,
@@ -82,8 +87,10 @@ from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
 
 try:
     import triton.experimental.tle as tle
+    import triton.language.extra.cann.extension as al
 except ModuleNotFoundError:  # stock Triton: the grouped path stays off
     tle = None
+    al = None
 
 logger = logging.getLogger(__name__)
 
@@ -145,11 +152,60 @@ _SCORE_INT8_ONE_LANE_ROWS = 256
 # ways and a one-kernel three-level merge faults, so 8..9 groups go through
 # the two-stage pair/final merge below.
 _GROUPED_SEG = 2048
-_GROUPED_MIN_ROWS = 256
+_GROUPED_MIN_ROWS = 256  # auto-sync path: the sort stays on the critical path
+_GROUPED_SYNC_MIN_ROWS = 56  # hand-synced path: the in-group sort overlaps
 _GROUPED_MIN_GROUPS = 8
 _GROUPED_MAX_GROUPS = 9
 _GROUPED_TOPK = 512
 _GROUPED_ENABLED = tle is not None and _TLE_IMPORT_OK
+# Opt-in cross-core pipeline: hand-written sync_block + per-group workspace
+# slots.  It needs the bytecode-v4 workaround (CANN 9.2.1's bishengir-opt
+# cannot parse the v6 bytecode that "sort_1d_pack + sync_block + tl.dot"
+# emits), so it is off by default and applied only around this kernel's
+# compilation.  Measured -13~-16% vs the auto-sync grouped path.
+_GROUPED_SYNC_ENV = "FLAGGEMS_ASCEND_QSA_GROUPED_SYNC"
+
+
+def _linalg_to_bc_v4(linalg, metadata, opt):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ttadapter_path = os.path.join(tmpdir, "kernel.ttadapter.mlir")
+        bc_path = os.path.join(tmpdir, "kernel.mlirbc")
+        Path(ttadapter_path).write_text(linalg)
+        triton_mlir_opt_path = _ascend_compiler._get_triton_mlir_opt_path()
+        subprocess.run(
+            [
+                triton_mlir_opt_path,
+                ttadapter_path,
+                "--emit-bytecode",
+                "--emit-bytecode-version=4",
+                "-o",
+                bc_path,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with open(bc_path, "rb") as f:
+            return f.read()
+
+
+_GROUPED_MANUAL_OK = True
+
+
+def _grouped_manual_sync() -> bool:
+    if not _GROUPED_MANUAL_OK:
+        return False
+    return os.environ.get(_GROUPED_SYNC_ENV, "1") != "0"
+
+
+def _grouped_min_rows() -> int:
+    # The hand-synced pipeline wins from ~56 rows; the auto-sync fallback
+    # loses below 256 (the sort stays on the critical path there).
+    if _grouped_manual_sync():
+        return _GROUPED_SYNC_MIN_ROWS
+    return _GROUPED_MIN_ROWS
+
+
 _GROUPED_WS_CACHE: dict = {}
 _GROUPED_PROPS_CACHE: dict = {}
 _GROUPED_GOT_CACHE: dict = {}
@@ -161,7 +217,7 @@ def _grouped_geometry(
     """``(gp, seg, group_cols, groups, slots)`` or None when unsupported."""
     if not (_GROUPED_ENABLED and contiguous and tiles_per_page == 1):
         return None
-    if is_int8 or block_topk != _GROUPED_TOPK or rows < _GROUPED_MIN_ROWS:
+    if is_int8 or block_topk != _GROUPED_TOPK or rows < _grouped_min_rows():
         return None
     gp = max(1, _GROUPED_SEG // page_size)
     group_cols = gp * page_size
@@ -173,12 +229,17 @@ def _grouped_geometry(
     return gp, _GROUPED_SEG, group_cols, groups, groups + 2
 
 
-def _get_grouped_ws(device, rows, pad_heads, seg):
-    key = (device, rows, pad_heads, seg)
+def _get_grouped_ws(device, rows, pad_heads, seg, groups):
+    # One workspace slot per (row, group): the cube never overwrites a slot a
+    # vector program is still reading, so the only cross-core dependency is
+    # the "products ready" event per group.
+    key = (device, rows, pad_heads, seg, groups)
     buf = _GROUPED_WS_CACHE.get(key)
     if buf is None:
         buf = torch.empty(
-            (rows * pad_heads * seg,), dtype=torch.bfloat16, device=device
+            (rows * groups * pad_heads * seg,),
+            dtype=torch.bfloat16,
+            device=device,
         )
         _GROUPED_WS_CACHE[key] = buf
     return buf
@@ -673,6 +734,8 @@ def _qsa_grouped_score_select_kernel(
     TOPK: tl.constexpr,
     TMP_SZ: tl.constexpr,
     SORT_IMPL: tl.constexpr,
+    MANUAL_SYNC: tl.constexpr = False,
+    WS_SLOTS: tl.constexpr = 1,
 ) -> None:
     """Score + grouped select in one kernel (bf16).
 
@@ -707,7 +770,7 @@ def _qsa_grouped_score_select_kernel(
             )
             vis = tl.minimum(visible, columns)
             n_pages = tl.cdiv(vis, PAGE_SIZE)
-            for g in range(0, GROUPS):
+            for g in tl.static_range(0, GROUPS):
                 p0 = g * GP
                 n_here = tl.minimum(GP, n_pages - p0)
                 if n_here > 0:
@@ -747,13 +810,38 @@ def _qsa_grouped_score_select_kernel(
                         off = i * PAGE_SIZE + offs
                         tl.store(
                             w_ptr
-                            + (row * PAD_HEADS + heads[:, None]) * SEG
+                            + (
+                                (row * WS_SLOTS + (g if MANUAL_SYNC else 0)) * PAD_HEADS
+                                + heads[:, None]
+                            )
+                            * SEG
                             + off[None, :],
                             prod,
                             mask=(offs[None, :] < PAGE_SIZE) & (off[None, :] < SEG),
                         )
+                    if MANUAL_SYNC:
+                        al.sync_block_set(
+                            "cube",
+                            "vector",
+                            1 + g,
+                            al.PIPE.PIPE_FIX,
+                            al.PIPE.PIPE_MTE2,
+                        )
+                        al.sync_block_wait(
+                            "cube",
+                            "vector",
+                            1 + g,
+                            al.PIPE.PIPE_FIX,
+                            al.PIPE.PIPE_MTE2,
+                        )
                     x = tl.load(
-                        w_ptr + (row * PAD_HEADS + heads[:, None]) * SEG + p[None, :]
+                        w_ptr
+                        + (
+                            (row * WS_SLOTS + (g if MANUAL_SYNC else 0)) * PAD_HEADS
+                            + heads[:, None]
+                        )
+                        * SEG
+                        + p[None, :]
                     ).to(tl.float32)
                     score = tl.sum(x, axis=0)
                     score = tl.where(
@@ -889,12 +977,13 @@ def _run_grouped_score_select(
 ):
     gp, seg, group_cols, groups, slots = geometry
     device = q.device
-    workspace = _get_grouped_ws(device, rows, pad_heads, seg)
+    manual = _grouped_manual_sync()
+    workspace = _get_grouped_ws(device, rows, pad_heads, seg, groups if manual else 1)
     props = _get_grouped_props(device, rows, slots, block_topk)
     got = _get_grouped_got(device, rows)
     row_starts = _get_row_starts(device, rows)
     grid = (min(rows, cores),)
-    _qsa_grouped_score_select_kernel[grid](
+    launch = lambda: _qsa_grouped_score_select_kernel[grid](
         q,
         k_cache,
         page_table,
@@ -928,9 +1017,76 @@ def _run_grouped_score_select(
         TOPK=block_topk,
         TMP_SZ=seg * 4,
         SORT_IMPL=_SORT_IMPL_BASE,
+        MANUAL_SYNC=manual,
+        WS_SLOTS=groups if manual else 1,
         num_warps=_SCORE_NUM_WARPS,
         num_stages=1,
+        disable_auto_inject_block_sync=manual,
     )
+    if manual:
+        # sort_1d_pack + sync_block + tl.dot only compiles with the bytecode
+        # v4 workaround; scope it to this launch's compilation and fall back
+        # to the auto-sync form (which compiles unpatched) on any failure.
+        saved = _ascend_compiler.linalg_to_bc_by_triton_mlir_opt
+        _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = _linalg_to_bc_v4
+        try:
+            launch()
+        except Exception as exc:  # noqa: BLE001 - never break the op
+            # Restore the compiler hook before retrying, so the fallback
+            # compiles through the stock path.
+            _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
+            global _GROUPED_MANUAL_OK
+            _GROUPED_MANUAL_OK = False
+            warnings.warn(
+                "[flaggems_vllm] Ascend QSA hand-synced grouped path failed "
+                f"to compile ({type(exc).__name__}); falling back to the "
+                "auto-sync grouped path for the rest of the process",
+                stacklevel=2,
+            )
+            workspace = _get_grouped_ws(device, rows, pad_heads, seg, 1)
+            _qsa_grouped_score_select_kernel[grid](
+                q,
+                k_cache,
+                page_table,
+                visible_blocks,
+                workspace,
+                props,
+                q.stride(0),
+                q.stride(1),
+                k_cache.stride(0),
+                k_cache.stride(1),
+                page_table.stride(0),
+                columns,
+                rows,
+                k_cache.shape[0],
+                decode_query_len,
+                block_topk,
+                float(q.shape[2] ** 0.5),
+                PAGE_SIZE=k_cache.shape[1],
+                NUM_HEADS=q.shape[1],
+                HEAD_DIM=q.shape[2],
+                PAD_HEADS=pad_heads,
+                BLOCK_N=block_n,
+                BLOCK_D=triton.next_power_of_2(q.shape[2]),
+                UNROLL=_SCORE_UNROLL,
+                INTERIOR_UNMASKED=interior_unmasked,
+                GP=gp,
+                SEG=seg,
+                GROUP_COLS=group_cols,
+                GROUPS=groups,
+                SLOTS=slots,
+                TOPK=block_topk,
+                TMP_SZ=seg * 4,
+                SORT_IMPL=_SORT_IMPL_BASE,
+                MANUAL_SYNC=False,
+                WS_SLOTS=1,
+                num_warps=_SCORE_NUM_WARPS,
+                num_stages=1,
+            )
+        finally:
+            _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
+    else:
+        launch()
     _qsa_grouped_merge_pairs_kernel[(rows,)](
         row_starts,
         visible_blocks,

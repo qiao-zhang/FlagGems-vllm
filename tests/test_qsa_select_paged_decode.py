@@ -317,7 +317,7 @@ def test_qsa_select_paged_decode_grouped_path(monkeypatch):
     )
     if not mod._GROUPED_ENABLED:
         pytest.skip("TLE custom ops unavailable in this build")
-    monkeypatch.setattr(mod, "_GROUPED_MIN_ROWS", 1)
+    monkeypatch.setattr(mod, "_grouped_min_rows", lambda: 1)
     if mod._grouped_geometry(8, 16896, 192, 1, 512, False, True) is None:
         pytest.skip("grouped geometry unavailable in this build")
     calls = []

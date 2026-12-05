@@ -417,8 +417,31 @@ bf16 和 int8 都编不过，bishengir 报：
   `aicore execution timed out`（组被 `visible` 跳过时信号量计数对不上，或缺
   `sync_block_all` 收尾）。要吃到这 −15% 还需要把 handshake 调对
   （或改用 AscendC），不是再接几行代码的事。
-- 端到端：bf16 kernel 均值 **0.724 → 0.733**（rows 320/512 −5~−9%），int8 不变
-  （分组路径只接 bf16）。
+- 端到端（auto sync）：bf16 kernel 均值 **0.724 → 0.733**（rows 320/512 −5~−9%），
+  int8 不变（分组路径只接 bf16）。
+
+**手写同步版本（当前默认，`FLAGGEMS_ASCEND_QSA_GROUPED_SYNC=0` 可关）**：
+每个 `(row, group)` 用**独立的 workspace slot**，cube 永远不会覆盖 vector 正在读的
+slot，于是跨核只需要一个事件——"第 g 组乘积已就绪"（cube `sync_block_set`、
+vector `sync_block_wait`），**没有 vector→cube 的回写等待**。之前"双缓冲 + 4 个事件"
+的死锁正是出在那个回写事件上（组被 `visible` 跳过时计数对不上）。
+`sort_1d_pack + sync_block + tl.dot` 需要 bytecode v4，模块只在**这一个 kernel 的编译
+窗口**内替换 `linalg_to_bc_by_triton_mlir_opt`，失败则自动回退到 auto-sync 路径。
+
+| rows（池） | 现状 | 手写同步 grouped | 差 |
+| ---: | ---: | ---: | ---: |
+| 512 (2712) | 1607 µs | **1317 µs** | **−18.0%** |
+| 512 (512) | 1523 µs | **1179 µs** | **−22.6%** |
+| 320 (2712) | 1010 µs | 879 µs | −13.0% |
+| 256 (512) | 800 µs | 623 µs | −22.1% |
+| 256 (2712) | 806 µs | 749 µs | −7.1% |
+| 128 (512) | 416 µs | 346 µs | −16.7% |
+| 128 (2712) | 449 µs | 431 µs | −4.1% |
+| 56 (2712) | 220 µs | 208 µs | −5.6% |
+| 32 / 8 / 1 | — | — | +1% / +27% / +42%（门槛 56 行） |
+
+端到端 bf16 kernel 均值 **0.716 → 0.777**。代价：workspace 是 `groups` 个 slot/行
+（rows=512 约 75 MB），后续可以用 2~3 个 slot + 复用事件把内存降下来。
 
 ### 10.12.3 为什么不用 4096 宽的组（8 路以内）
 
