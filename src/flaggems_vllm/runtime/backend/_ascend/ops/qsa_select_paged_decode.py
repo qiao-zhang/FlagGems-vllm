@@ -468,8 +468,11 @@ def _qsa_mqa_paged_score_page_kernel(
                     other=0.0,
                 ).to(tl.float32)
             # Only the pages that hold visible columns: the tail beyond
-            # ``visible`` is handled by the per-column ``live`` mask.
-            num_tiles = tl.cdiv(visible, PAGE_SIZE) * TILES_PER_PAGE
+            # ``visible`` is handled by the per-column ``live`` mask.  Fold
+            # the ``columns`` bound into the visibility bound once per row
+            # instead of comparing every column against both.
+            vis = tl.minimum(visible, columns)
+            num_tiles = tl.cdiv(vis, PAGE_SIZE) * TILES_PER_PAGE
             for tile in tl.range(
                 lane_page, num_tiles, page_stride, loop_unroll_factor=UNROLL
             ):
@@ -479,16 +482,17 @@ def _qsa_mqa_paged_score_page_kernel(
                 physical_page = tl.load(
                     page_table_ptr + request * stride_table_req + page
                 )
-                live = (
-                    (cols < columns)
-                    & (cols < visible)
-                    & (offs_p < PAGE_SIZE)
-                    & (physical_page >= 0)
-                    & (physical_page < num_pages)
-                )
                 # Clamp both bounds: a hostile page_table entry must not read
                 # outside the cache.  Out-of-range pages are masked by ``live``.
                 clamped_page = tl.minimum(tl.maximum(physical_page, 0), num_pages - 1)
+                # ``clamped_page == physical_page`` is the in-range test for
+                # both bounds at once (the clamp is the identity in range),
+                # and ``cols < vis`` subsumes the old columns/visible pair.
+                live = (
+                    (cols < vis)
+                    & (offs_p < PAGE_SIZE)
+                    & (clamped_page == physical_page)
+                )
                 safe_page = clamped_page.to(tl.int64)
                 k_ptrs = (
                     k_cache_ptr

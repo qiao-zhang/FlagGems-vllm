@@ -213,3 +213,67 @@ CANN 的"并行"是**单个 MIX kernel 内 AIC 与 AIV 的并行**，不是多�
    ② int8 score 再扫一轮 tile/unroll（0.5 天）；
    ③ 若确实需要 0.95，评估 AscendC custom op——把选择放到 AIV、score 放 AIC，
       参考 `11` 的 `MIX_AIC_1_2` 结构；这是产品级投入，不是 Triton 调优能覆盖的。
+
+## 9. scalar 到底花在哪（int8，rows=512，`msprof op`）
+
+之前 `11` 里写"scalar 90%"，容易被读成"标量指令太多"。这次把
+`PipeUtilization` 拆开看，结论相反：
+
+| 指标 | 值（每 block，857 µs） |
+| --- | ---: |
+| AIC scalar 占用 | 645 µs（75%） |
+| └ scalar **指令执行**（single+dual） | **39 µs（4.6%）** |
+| └ scalar **等 cube**（`cube_stall`） | **431 µs（50%）** |
+| MTE1（L1→L0） | 366 µs（41%） |
+| MTE2（GM→L1） | 422 µs（48%） |
+| fixpipe | 289 µs（33%） |
+| cube（mac） | 112 µs（13%） |
+| L2 读命中率 | **93%** |
+
+也就是说：**标量算术只占 ~5%，75% 里的绝大部分是"等 cube"**——每页
+`MTE2 载入 → MTE1 搬 L0 → dot → fixpipe → vector` 这条链的延迟。砍标量指令的
+天花板就是那 5%；真正的空间在"每页固定开销"和"页与页之间不重叠"。
+
+### 9.1 可以删的重复计算（已落地）
+
+`live` 原来是 5 个谓词：
+
+```python
+live = ((cols < columns) & (cols < visible) & (offs_p < PAGE_SIZE)
+        & (physical_page >= 0) & (physical_page < num_pages))
+```
+
+- `cols < columns` 被 `cols < visible` 蕴含 → 每行先算 `vis = min(visible, columns)`；
+- 两个范围检查等价于 `clamped_page == physical_page`（clamp 在范围内是恒等）。
+
+```python
+vis = tl.minimum(visible, columns)          # 每行一次
+...
+clamped_page = tl.minimum(tl.maximum(physical_page, 0), num_pages - 1)
+live = (cols < vis) & (offs_p < PAGE_SIZE) & (clamped_page == physical_page)
+```
+
+5 谓词 → 3 谓词，`num_tiles` 也用 `vis`。同进程交替 A/B（min-of-2）：
+
+| dtype | rows=512 | 256 | 128 |
+| --- | ---: | ---: | ---: |
+| int8 | −0.53% | −0.76% | −1.29% |
+| bf16 | −0.17% | −0.39% | −0.63% |
+
+收益小但免费，且顺手修掉了 `visible > columns` 时多算页的问题。
+
+### 9.2 试过但不该删 / 删不动的
+
+| 冗余 | 结论 |
+| --- | --- |
+| 每页读 256 行（页只有 192） | masked 版（192 行）慢 **11%**；把页宽换成 128（零浪费）反而慢 **26%**——每页固定开销远大于字节，少页数比少字节重要 |
+| 每页的 `if clamped_page <= num_pages - PAGE_SPAN` 分支 | 强制 branch-free 实测慢 **5%**，它不是流水的瓶颈 |
+| clamp / int64 cast / 页表标量 load | 合计 4~6 条/页；按 39 µs/857 µs 的比例，全删也只有 ~1% |
+| 两页一次 dot（N=512） | UB 溢出编不过（`10.11`） |
+| 中间结果 `[4,256]` 走 GM（L0C→GM→UB） | 是 mix 核分工的固有开销（每 block 6.9 MB 写 + 7.6 MB 读），Triton 层关不掉 |
+
+### 9.3 结论
+
+decode 的 scalar **不是可压缩的大头**：它只是在等每页的访存/dot 链。
+要再快只有两条路——**更少的页**（更大 tile，被 192 KB UB 挡住）或
+**下一页的加载与当前页的 dot 重叠**（`10.3` 的 TLE 流水，被编译器挡住）。
