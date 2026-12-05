@@ -2,7 +2,16 @@
 
 > 面向分支：`YangLong114514/FlagGems-vllm`，`fix/ascend-persistent-topk-correctness`
 > （commit `6e5d3ec5 [Ascend] Fix persistent_topk sort and merge correctness`）。
-> Patch：`docs/ascend_persistent_topk_grid_patch.diff`（`patch -p1` / `git apply` 均可）。
+> Patch：`docs/ascend_persistent_topk_grid_patch.diff`，**一次 apply，包含实现 + 新测试**：
+>
+> ```bash
+> cd <该分支的工作区>
+> git apply docs/ascend_persistent_topk_grid_patch.diff   # 或 patch -p1
+> pytest -q tests/test_persistent_topk_ascend.py
+> ```
+>
+> 该分支本身已经带正确性修复，所以 patch 是"在它之上的纯性能增量 + 补一个
+> 能覆盖 k>1024 半段路线的测试"，不需要额外的先后步骤。
 
 ## 1. 这个 patch 做了什么
 
@@ -59,21 +68,31 @@ grid 调大只会多排 wave。全段路线（k=512）的 merge 只用 32 KiB，
 
 "逐行精确"= 每行选出的索引集合与该行 `torch.topk(logits[r, :visible], k)` 完全一致。
 
-## 4. 建议的落地顺序
+## 4. patch 里包含的测试
 
-1. 先合 `6e5d3ec5` 的正确性修复（本树现有实现的 **k>1024 半段路线在
-   `cols=16896`/`segs=5` 上是错的**：rows=32 时只有 1/8 行与 `torch.topk` 一致；
-   分支版本 8/8 正确）；
-2. 再叠加本 patch（纯 grid 调优，无接口变化）。
+新增 `tests/test_persistent_topk_ascend.py`（新文件，不会和任何已有测试冲突）：
+
+- 直接拿 `flaggems_vllm.persistent_topk` 逐行比较**索引集合**与
+  `torch.topk(logits[r, :visible], k)`，而不是只比"选中值之和"；
+- 覆盖 `k=2048 / cols=16896（5 段）`、`k=2048 / cols=32768（8 段）` 的
+  **k>1024 半段路线**（本树旧实现的这条路会直接 vector core fault 或选错行），
+  以及 `k=512 / 8、128 行` 的全段路线（8 行不超过阈值用 40，128 行起用 200）。
+
+在打了 patch 的分支文件上：**5 passed**；把同一测试放到本树旧实现上会
+vector core fault——说明它确实能守住这次修的东西。
+
+> 已有 `tests/test_persistent_topk.py` 因为 `pytestmark` 依赖
+> `tl.histogram(mask=...)`，在 Ascend 构建上整体 skip，这也是旧实现
+> 半段路线的错误一直没被测试抓到的原因；新文件不带那个 gate。
 
 ## 5. 复现
 
 ```bash
-# 把分支文件放在任意路径，patch 只依赖文件内容
-git apply docs/ascend_persistent_topk_grid_patch.diff      # 或在分支仓库根目录 patch -p1
+cd <该分支的工作区>
+git apply docs/ascend_persistent_topk_grid_patch.diff
+pytest -q tests/test_persistent_topk_ascend.py
 
-# 验证脚本（本仓库 docs/qsa_tutorials/assets/ 里没有，随 patch 一起给出思路）：
-#   随机 logits [rows, cols]，visible 在 [cols/2, cols]，
-#   逐行比较 persistent_topk 的输出与该行 torch.topk 的索引集合，
-#   用 do_bench_npu 计时。见 patch 提交说明里的命令。
+# 计时（本仓库的验证脚本思路）：随机 logits [rows, cols]、
+# visible ∈ [cols/2, cols]，用 do_bench_npu 计时，同进程交替比较 patch 前后。
+# 上表就是这套流程跑出来的（910B4 / CANN 9.2.1 / FlagTree 0.7.2a1）。
 ```
