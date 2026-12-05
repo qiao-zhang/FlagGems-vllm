@@ -50,6 +50,11 @@ CANN 9.2.1 的 `bishengir-opt` 读不了新版 MLIR bytecode：
 
 即：只有"自定义算子 + 显式同步"同时出现时才会触发 v6 bytecode；PR #1114 的
 decode 路径属于这一类，所以它在本机必须走 `PATCH_V4=1`。
+
+QSA decode 的分组路径（`10.12`）就是这么做的：`_run_grouped_score_select` 在
+**这一个 kernel 的编译窗口内**把 `linalg_to_bc_by_triton_mlir_opt` 换成
+`--emit-bytecode-version=4` 的版本，编译完立刻恢复；编不过就 `warnings.warn`
+一次并回退到 auto-sync 版本。这样其它 kernel（以及后续编译）仍走默认的 v6。
 `sync_block_*` 本身**不需要** patch（前提是 kernel 里真的有 cube 工作在等——空 kernel
 里单独放一对 sync 会编不过/运行崩，这不是 API 的问题）。
 

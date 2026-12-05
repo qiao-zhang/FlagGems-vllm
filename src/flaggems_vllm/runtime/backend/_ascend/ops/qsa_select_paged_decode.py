@@ -43,6 +43,15 @@ kernel) and measures 1.4-1.5x ``persistent_topk`` at 64 rows (0.076 vs
 routing switches to the ~11-launch threshold pipeline, which is why this
 module hands wider batches to persistent_topk instead.  The split is a QSA
 choice: ``top_k_per_row_prefill`` itself is unmodified.
+Wide bf16 batches (>= 56 rows, columns in the 8-9 group window) instead
+take the grouped path: the cube stores the relu'd dot products of a 10-page
+group into a per-group GM workspace, the vector reduces the heads and runs
+one hardware sort per group, and two <=4-way merge kernels finish.  A
+hand-written cube->vector event per group lets the sort overlap the next
+group's dots (-18~-23% at 512 rows); it needs the bytecode-v4 workaround
+during this kernel's compilation (see docs handbook 10.12) and falls back to
+the auto-sync form on failure.  FLAGGEMS_ASCEND_QSA_GROUPED_SYNC=0 disables
+the grouped path entirely.
 Without TLE custom ops everything uses persistent_topk's radix-histogram
 route (~300us/row).  The TLE path serves decode_query_len == 1 only; longer
 speculative queries stay on persistent_topk.  Note that ``persistent_topk``
