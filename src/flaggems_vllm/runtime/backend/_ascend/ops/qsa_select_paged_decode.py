@@ -171,6 +171,8 @@ _GROUPED_TOPK = 512
 _GROUPED_UNROLL = 4
 _GROUPED_NUM_STAGES = 1
 _GROUPED_MULTIBUFFER = False
+# Extra backend compile options for the grouped kernel (empty = defaults).
+_GROUPED_COMPILE_OPTS = {}
 _GROUPED_ENABLED = tle is not None and _TLE_IMPORT_OK
 # Opt-in cross-core pipeline: hand-written sync_block + per-group workspace
 # slots.  It needs the bytecode-v4 workaround (CANN 9.2.1's bishengir-opt
@@ -1044,6 +1046,7 @@ def _run_grouped_score_select(
         num_stages=_GROUPED_NUM_STAGES,
         multibuffer=_GROUPED_MULTIBUFFER,
         disable_auto_inject_block_sync=manual,
+        **_GROUPED_COMPILE_OPTS,
     )
     if manual:
         # sort_1d_pack + sync_block + tl.dot only compiles with the bytecode

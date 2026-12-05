@@ -334,6 +334,21 @@ MTE1 的字节数 = 256 列 × 128 维 × 2 B × 页数，而 256 列里只有 1
 即：编译期旋钮全部在噪声内（因为瓶颈是带宽不是流水），而"省字节"的 masked
 形式反而更慢（DMA 的 mask 处理开销大于省下的 25% 字节）。
 
+后端编译选项也扫了一遍（grouped kernel，同样 ±0.5%）：
+
+| 选项 | 512 | 128 |
+| --- | ---: | ---: |
+| base | 1316.1 | 387.4 |
+| `enable_ubuf_saving=True` | 1320.1 | 388.4 |
+| `enable_auto_bind_sub_block=False` | 1318.9 | 387.7 |
+| 两者组合 | 1320.6 | 390.2 |
+| `enable_legacy_insert_load_store_for_mix_cv=True` | 1316.7 | 386.9 |
+| `limit_auto_multi_buffer_only_for_local_buffer=True` | 1320.2 | 392.6 |
+| `enable_cce_vf_auto_sync=True` | 1316.1 | 387.3 |
+
+也就是说 `lightning_indexer` 用的那套 `_COMPILER_OPTIONS` 对我们没有帮助——
+瓶颈确实是 MTE1 的字节，不是调度/同步策略。
+
 ### 10.4 merge 的 grid（两段式归并，512/128 行）
 
 | grid | 512 行 pairs+final | 128 行 pairs+final |

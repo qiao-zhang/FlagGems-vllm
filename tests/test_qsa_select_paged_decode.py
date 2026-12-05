@@ -88,7 +88,7 @@ SHAPE_LIST = (
         (80, 1, 4, 128),
         (64, 1, 4, 512),
         (8, 1, 4, 1024),
-        # (32, 1, 4, 2048),
+        (32, 1, 4, 2048),
     ]
 )
 # (token_topk, compress_ratio) — production-legal block_topk values are

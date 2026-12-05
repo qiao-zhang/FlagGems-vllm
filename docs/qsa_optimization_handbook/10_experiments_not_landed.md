@@ -571,6 +571,21 @@ ub overflow, requires 1867776 bits while 1572864 bits available   # 228 KiB / 19
 228 KiB。**192 KiB 装不下"K tile 流水"和"宽排序工作区"这两样**，所以最终选了
 2048 宽的组 + 9 路（两段式）归并。
 
+### 10.12.3.1 测试覆盖：解除 `(32, 1, 4, 2048)` 的注释
+
+`tests/test_qsa_select_paged_decode.py` 的 `SHAPE_LIST` 末尾那行
+`# (32, 1, 4, 2048),`（page=16 → **32768 列**）之前被注释，是因为旧版
+persistent_topk 在这条路上直接 vector core fault：
+
+- k=512：32768 列 = 8 段，超过共享 segsort 的精确上限（8 段已知不精确），
+  于是走 persistent；旧实现的 8 路 fan-in 在 `merge_exhaust_sort4` 的动态 way
+  形态上崩；
+- k=2048：5~8 段走半段路线，旧实现同样崩（实测 rows=32 时只有 1/8 行对）。
+
+换成 `6e5d3ec5` 的修正版（本树 `567fde2`）后，两条 topk 路径
+（`tle` / `persistent`）都正确，解除注释后整套测试 **140 passed / 13 skipped**。
+这个形状因此成为 8 段 + k=2048 的回归覆盖。
+
 ### 10.12.4 结论与生产化清单
 
 - TLE 的**同步**和**自定义算子**在本机都能用；之前"完全不可用"的结论只对
