@@ -656,9 +656,13 @@ def qsa_select_paged_decode(
         # page is touched about once (16384 pages -4%).  Keep the fast form for
         # the small pools this operator sees in production and fall back for
         # very large caches.
+        #
+        # int8 uses the same form: its masked path is slower (14-shape kernel
+        # mean 0.829 -> 0.854 SpeedUp after enabling it, rows=512 1.570 ->
+        # 1.467 ms, 53 rows 211 -> 185 us), and at 16384 pages both forms
+        # measure even, so the shared pool gate below is right for both dtypes.
         interior_unmasked = (
-            not is_int8
-            and k_cache.is_contiguous()
+            k_cache.is_contiguous()
             and tiles_per_page == 1
             and k_cache.shape[0] <= _INTERIOR_UNMASKED_MAX_PAGES
         )
