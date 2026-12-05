@@ -361,10 +361,27 @@ MTE1 的字节数 = 256 列 × 128 维 × 2 B × 页数，而 256 列里只有 1
 已落地：`rows >= 256` 用 200，小 batch 保持一 CTA/行（`merge_grid`）。
 512 行整算子 −1~−5%，bf16 14-shape 均值 0.785 → **0.793**。
 
+### 10.4.1 merge 两级合一（已落地）
+
+两段式归并的第三个 kernel launch 被去掉：`_qsa_grouped_merge_kernel` 在同一个
+grid-stride 循环里先做 0-3 / 4-7 的 4 路，再做 SA1+SA2+第 9 组的 3 路并 unpack，
+不再经过 `got` 这块 GM 暂存。同进程 A/B（bit-identical 选择）：
+
+| rows | 两 kernel | 融合 | 差 |
+| ---: | ---: | ---: | ---: |
+| 512 | 1335.5 µs | 1330.2 | −0.4% |
+| 320 | 843.3 | 836.0 | −0.9% |
+| 256 | 726.6 | 717.8 | −1.2% |
+| 128 | 401.3 | 392.8 | −2.1% |
+| 64 | 261.6 | 251.1 | **−4.0%** |
+
+小 batch 收益更大（launch 占比高）。14-shape 均值 0.793 → **0.803**。
+`_GROUPED_FUSED_MERGE=False` 可回退到两 kernel 形态（保留作 A/B/保险）。
+
 ### 10.5 现在还剩什么
 
-1. **merge ~7~10%**：grid 已调到 −15%，再往下要把它和 grouped kernel 合并
-   （跨核）或减少 proposal 流量，收益 ~30~50 µs；
+1. **merge ~7~10%**：grid 调到 −15%、两级已合成一个 kernel（再省 0.4~4%），
+   剩下的 proposal 流量（读 8×4KB/行 + 3×4KB/行）约 20 MB，接近下限；
 2. **launch gap**：grouped + 2 个 merge = 3 个 kernel，512 行约 30~40 µs 的空隙，
    合并 merge 两段可省一个 gap；
 3. **K 的 33% padding**：受 BLOCK_N 必须是 2 的幂限制，Triton 层无解；
