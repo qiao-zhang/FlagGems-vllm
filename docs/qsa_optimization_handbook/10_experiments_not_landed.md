@@ -159,6 +159,50 @@ decode 的宽度固定是 5 段，所以这条融合只能停在 4 段的原型�
 **可泛化的教训**：硬件能力 → 编译器 IR → 语言 API 是三层独立门槛；
 "硬件支持"不等于"能用"。
 
+### 2026-12-05 再调研：硬件/编译器/AscendC 三层逐条落实
+
+**1）硬件与 ISA（910B 确认真有）**
+
+- `pto/common/fixpipe.hpp` 的 `QuantMode_t` 注释列全了：
+  `DEQF16`（int32→half，标量量化）、`VDEQF16`（int32→half，**tensor/逐通道**量化）、
+  `QF322B8_PRE`/`REQ8`/`VREQ8` 等；
+- `pto/npu/a2a3/`（a2a3 = 910B）里有 `SetQuantScalar.hpp` / `SetQuantVector.hpp`，
+  后者直接 `set_fpc((addr >> 7) << 8)`，把一块 **Scaling tile** 的地址写进
+  FPC 的 Quant_PRE 字段；
+- `a2a3/common.hpp` 的 `GetVectorPreQuantMode()` 在 `int32→half` 时返回
+  `VDEQF16`；AscendC matmul 里 `SetQuantVector`/`SetQuantScalar` 就是驱动它
+  （`quant_processor_fixpipe.h`、`copy_cube_out_fixpipe.h`）。
+
+**2）编译器（Triton 实际走的那条）仍然不行**
+
+- `strings bishengir-opt`（**CANN 9.1.0 和 9.2.1 都一样**）里
+  `fixpipe_pre_quant_mode` 的合法值只有
+  `NO_QUANT / F322F16 / F322BF16 / S322I8` —— 没有 `DEQF16/VDEQF16`；
+  往里写别的值会报 `Invalid attribute 'pre_quant'`；
+- `hivm-inline-fixpipe` 只能把 `vcast`/`vrelu` 折进 fixpipe（IR 里能看到
+  `pre_relu` 命中，`pre_quant` 只有 cast 模式）；
+- Triton 的 `al.fixpipe()` 只支持 910_95、且把 `pre_quant` 写死成 `NO_QUANT`；
+  `al.ascend_address_space` 虽然有 L0C，但语言层没有"把 `tl.dot` 的 L0C 结果交给
+  自定义 op"的入口。
+
+**3）唯一可行的绕法：AscendC 混合编程（ccec JIT）**
+
+TLE 支持 `@dialect(name="cann", file="xxx.cpp")` 把**自备 AscendC 源码**混进
+Triton kernel（ccec 编译成 aicore bitcode，缓存在 `~/.triton/cache`），
+`custom_ops/` 里 `gather_gm_to_l1` 就是"cube/MTE2 + `__cbuf__` 目标"的先例。
+要走 fixpipe 反量化，就得写一个 AscendC 自定义算子，**自己拥有 cube matmul**：
+`GM→L1(paged K) → mmad(q, K) → set_fpc(ks tile) → fixpipe(VDEQF16) → UB/GM`。
+也就是把 `tl.dot` 换成自定义算子，代价是放弃编译器的 CV 自动调度和 fixpipe 融合，
+需要手写 L1/L0 流水——和厂商 LightningIndexer 的做法一致，属于 1~2 天的 AscendC
+原型，不是改几行 Triton。
+
+**4）值不值得做**
+
+- 对现有 int8 路径：能去掉 `10.6` 里那 288 µs 的 per-page 反量化 epilogue；
+- 对 int8 分组路径：乘积可以从 4 字节压到 2 字节（fp16），并且省掉 `k_scale` 的
+  gather——这正是 int8 grouped 现在 +7% 的两大来源，做完有机会转成 −5~−10%；
+- 风险：自定义 matmul 的流水要自己调，未必能达到编译器现在的 cube 利用率。
+
 ---
 
 ## 10.7 用 O(n) 选择替换排序（radix / histogram）
