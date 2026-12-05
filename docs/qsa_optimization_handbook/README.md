@@ -10,6 +10,7 @@
 - 想看某个优化的来龙去脉 → 直接跳到对应编号（索引见 §5）；
 - 想看"为什么某些看起来更牛的做法没做" → `10_experiments_not_landed.md`；
 - 想和厂商的 AscendC 实现对照 → `11_cann_ascendc_comparison.md`；
+- 想看 decode 离 0.95 SpeedUp 还差什么 → `13_decode_gap_to_095.md`；
 - 遇到不认识的硬件/工具链名词 → 本文件 §4 的术语表。
 
 ---

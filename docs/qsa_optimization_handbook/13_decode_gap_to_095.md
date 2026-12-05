@@ -1,0 +1,204 @@
+# 13. Decode 到 0.95 SpeedUp 的差距：怎么拆、还差什么
+
+> 目标：decode 的 kernel 均值 SpeedUp（vs CANN，14 shape）≥ **0.95**。
+> 现状（2026-12-05，`14d4579` 之后）：bf16 **0.724**、int8 **0.891**。
+> 差距：bf16 需 **+31%**、int8 需 **+6.6%**。
+> 相关：`10.3`/`10.3.1`（手写流水）、`10.4`/`10.4.1`（TensorView）、
+> `10.10`（host 双流）、`11`（CANN 对照）。
+
+## 0. 一句话
+
+decode 的时间账本是 **score 约 2/3、topk 约 1/3**。要 0.95，在 rows=512 这一档
+需要拿回 ~0.38 ms，而这几乎正好等于**把整个 topk 藏到 score 后面**。厂商的
+AscendC 实现就是这么做的（`MIX_AIC_1_2`：AIC 跑 score、AIV 跑选择，跨核 flag）。
+我们在 Triton 里把三条可能的"藏法"都试过并量化了：
+
+| 做法 | 结果 | 章节 |
+| --- | --- | --- |
+| TensorView（gather 多页一次 dot） | 每次 gather 固定 4.6 µs，摊不薄；两种形状直接编不过 | §4 / `10.4` |
+| 手写 TLE 流水（`sync_block_*` + vector scope） | 微基准 15.7→11.3 µs，真实 kernel 0.567→0.555（中性/略降） | §5 / `10.3` |
+| host 双流（score 与 topk 分两条流） | **反向**：两个 topk 双流 855→2860 µs（0.30×） | §6 / `10.10` |
+
+结论：**Triton 层的三个方向都不成立**，bf16 的 0.95 需要 custom op（AscendC）
+或框架级的多核流水；int8 的 0.95 可以通过"选择融合 + score 微调"累加到 ~0.93，
+但最后 2% 仍然卡在同一条路上。
+
+## 1. 阶段账本（device，columns=16896，`do_bench_npu`）
+
+| dtype | rows | full | score | topk | score 占比 | topk 占比 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| bf16 | 512 | 1.586 ms | 1.117 ms | 0.450 ms | 70% | 28% |
+| bf16 | 256 | 0.839 ms | 0.587 ms | 0.237 ms | 70% | 28% |
+| bf16 | 128 | 0.440 ms | 0.302 ms | 0.129 ms | 69% | 29% |
+| int8 | 512 | 1.381 ms | 0.925 ms | 0.453 ms | 67% | 33% |
+| int8 | 256 | 0.714 ms | 0.471 ms | 0.236 ms | 66% | 33% |
+| int8 | 128 | 0.376 ms | 0.244 ms | 0.127 ms | 65% | 34% |
+
+（`docs/qsa_tutorials/assets/qsa_decode_profile.py --timing --device-timing`；
+wall 时间含 host，rows≤64 时 host ~0.35 ms 反而是大头，见 `09`。）
+
+topk 已经用共享 segsort（rows>64 私有直调，3 launch，`14d4579`）：
+从 persistent 的 4 launch、0.57 ms 降到 0.45 ms。再往下的空间只有"融合/重叠"，
+不是"再调参数"：`10.7` 的 radix 路线慢 125×，`07` 的硬件排序已接近下限。
+
+## 2. 0.95 需要多少
+
+用 benchmark 里的同批 CANN 基线反推（`speedup = CANN / ours`）：
+
+| dtype | rows | 现状延迟 | 现状 speedup | CANN 基线 | 0.95 要求 | 需省 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| bf16 | 512 | 1588 µs | 0.719 | 1142 µs | ≤1202 µs | **386 µs** |
+| int8 | 512 | 1390 µs | 0.691 | 964 µs | ≤1014 µs | **376 µs** |
+
+386 µs ≈ topk 的 86%、376 µs ≈ topk 的 83%。也就是说：
+
+- **bf16**：只有"选择与打分完全重叠"能到 0.95（隐藏全部 topk 后 512 行 ≈1.14 ms，
+  speedup ≈1.00）；单独优化 score 或 topk 各需要 35%/84%，都不现实
+  （CANN 的 score 也只比我们快 5%，排序已经是硬件下限）。
+- **int8**：均值只差 6.6%；若小档（rows≤32，host 主导）不动，大档每档要
+  +10~11%（512 行需省 ~127 µs）。
+  topk 融合（1.1~1.2×，省 40~75 µs）+ score 微调（3%，省 ~28 µs）可以到
+  0.74~0.75（该档），均值 ~0.92~0.93——**这是 int8 唯一现实的路径**，仍到不了 0.95。
+
+## 3. 为什么 score 单独提速不可行
+
+`11` 的 msprof 对照（rows=512，bf16）：
+
+| | 我们 | CANN |
+| --- | ---: | ---: |
+| AIC mac | 19% | 15.5% |
+| scalar | 90% | 92.8% |
+| AIV vec | 7% | 36.7% |
+
+两边 score 都是 **scalar 主导、量级接近**（CANN 快出来的部分正是"选择不在 score
+的关键路径上"）。原因：每个物理页 192 列、每页都要算一次页表地址 + mask + 循环
+控制，这些标量操作和页数成正比；`d026419` 的双页 lane、`03` 的 unroll/grid 已经
+把这部分压过一轮，剩下 1~3%。TensorView 想省的正是这些标量（§4），但固定开销
+更大。
+
+## 4. TensorView：能编的没收益，有收益的编不过
+
+想法：一次 gather 多个物理页喂给 dot，减少页表标量访问和 page 循环。
+官方用例（`paged_kv_block_gather`）证明 gather 本身可用。
+
+三种形态的代码（原型在 `docs/qsa_tutorials/assets/` 与 `tools/dbg_qsa_decode_tensorview_probe.py`）：
+
+```python
+# 形态 A：两页一次 dot，N = 384（非 2 的幂）
+keys = gather_pages(K, pages=[p, p + 1]).reshape([2, 192, 128]).reshape([384, 128])
+prod = tl.dot(q, tl.trans(keys))        # N=384 -> ConvertLinalgIRToBinary 失败
+
+# 形态 B：两页各取 64 列，N = 128（能编，maxdiff 7.6e-6）
+# 形态 C：扁平 gather [512, 128]，N = 512
+prod = tl.dot(q, tl.trans(keys))        # 'expected cbuf, but provided ub'
+```
+
+| 形态 | 结果 |
+| --- | --- |
+| 3D view `tile=[2,192,128]`，dot N=384 | ❌ N 非 2 的幂，`ConvertLinalgIRToBinary` 失败 |
+| 3D view `tile=[2,64,128]`，N=128 | ✅ 编译，`maxdiff=7.6e-06` |
+| 2D 扁平 view `tile=[512,128]`，N=512 | ❌ `expected 'cbuf', but provided ub'`（gather 落 UB，dot 要 CBUF） |
+
+量级判断：32 KB 的 gather+dot 是 **6.5 µs**，同数据连续 load+dot 是 **1.9 µs**，
+即每次 gather 约 **4.6 µs 固定开销**；现状逐页 affine load 折合 **~35 ns/页**。
+bf16 一页 48 KB、UB 只放得下 2~3 页，一次 gather 覆盖不了足够多的页来摊薄。
+**结论**：即使编译器修好 cbuf，decode 这种"页多、页小"的形态也不划算。
+
+## 5. 手写流水：编得过，但只藏得住 7% 的尾巴
+
+想做的形态（两页 K 乒乓 + 一条 cube→vector 事件，完整版见 `10.3.1`）：
+
+```python
+kb0 = tle.dsa.alloc([BLOCK_N, 128], K.dtype.element_ty, tle.dsa.ascend.L1)
+kb1 = tle.dsa.alloc([BLOCK_N, 128], K.dtype.element_ty, tle.dsa.ascend.L1)
+for tile in tl.range(...):
+    buf = kb0 if tile % 2 == 0 else kb1          # 乒乓
+    with tle.scope(core_mode="cube"):
+        tle.dsa.copy(kp, buf, [BLOCK_N, 128])     # 下一页的 K
+        tl.dot(q, tl.trans(tle.dsa.to_tensor(buf)))  # 当前页的 dot
+        tle.dsa.to_buffer(prod, bind_buffer=prod)
+    sync_block_set("cube", "vector", 1, PIPE.PIPE_FIX, PIPE.PIPE_S)
+    sync_block_wait("cube", "vector", 1, PIPE.PIPE_FIX, PIPE.PIPE_S)
+    with tle.scope(core_mode="vector"):
+        p = tle.dsa.to_tensor(prod, writable=False)
+        tl.store(Out + ..., tl.sum(tl.maximum(p, 0.0), axis=0))
+```
+
+实测：
+
+1. 任何 `sync_block_set/wait` 在 CANN 9.2.1 上都要 `PATCH_V4=1` 才能编过
+   （`12`）；否则 `bishengir-opt` 解析失败。
+2. 编过之后：把 relu/sum/store 包进 vector scope，64 页微基准 **15.7→11.3 µs**；
+   但落到真实 decode kernel 上是 **中性/略降**（14 shape 均值 0.567→0.555）。
+3. 原因：score 每页的向量尾巴占比只有 ~7%（msprof），把它藏到 cube 后面省不出时间；
+   CANN 是把**整个选择阶段**放在 AIV 上并行，而不是藏一个 epilogue。
+   另外 `sync_block_*` 的同步粒度是"整块"，我们一个 program 处理一行、粒度更细，
+   收益被同步开销吃掉。
+
+## 6. host 双流：实测反向（910B4 / CANN 9.2.1 上没有 kernel 并发收益）
+
+最后一个没试过、且不改 kernel 的想法：rows 切两半，在 stream A 跑
+`score(半 1)`，同时 stream B 跑 `topk(半 0)`。完整探针
+`/tmp/opencode/qsa_decode_dual_stream.py`（逻辑如下）：
+
+```python
+s0, s1 = torch.npu.Stream(), torch.npu.Stream()
+ev = torch.npu.Event()
+with torch.npu.stream(s0):
+    logits0 = score_only(chunk0)      # 只跑打分，select 被 capture 掉
+ev.record(s0)
+with torch.npu.stream(s1):
+    s1.wait_event(ev)
+    topk_only(logits0)                # 与下面的 score(chunk1) 并行
+with torch.npu.stream(s0):
+    score_only(chunk1)
+...
+cur.wait_stream(s0); cur.wait_stream(s1)
+```
+
+rows=512、columns=16896、bf16，两次独立运行（`timeit` 用 NPU event 计时）：
+
+| 测量 | 第 1 次 | 第 2 次 |
+| --- | ---: | ---: |
+| 两个 topk，同一流 | 872 µs | 855 µs |
+| 两个 topk，两条流 | **4137 µs（0.21×）** | **2860 µs（0.30×）** |
+| 切半顺序执行 | 1898 µs | 1920 µs |
+| 切半流水（score‖topk） | 2177 µs（0.87×） | 2102 µs（0.91×） |
+| 流水结果是否正确 | ✅ 与单次调用逐位相同 | ✅ |
+
+对照组（排除"是 Triton 的问题"）：2048² bf16 matmul 走 aclnn——
+
+| | 时间 |
+| --- | ---: |
+| 1 个 matmul | 0.111 ms |
+| 2 个 matmul 顺序 | 0.191 ms |
+| 2 个 matmul 双流 | **1.016 ms（5.3× 顺序）** |
+
+即：在这个环境里**跨流 kernel 不仅不重叠，还会因为流切换/同步显著变慢**。
+CANN 的"并行"是**单个 MIX kernel 内 AIC 与 AIV 的并行**，不是多流并发。
+（vLLM 的 graph capture 对多流也敏感，这条即使有收益也不适合直接进算子。）
+
+**结论**：host 双流不可行；要重叠只能在同一个 kernel 里让 AIC 与 AIV 分工，
+也就是 `10.1` 那条被编译器 bug 挡住的路。
+
+## 7. 还剩下的真实杠杆
+
+| 杠杆 | 预计收益 | 风险 | 备注 |
+| --- | ---: | --- | --- |
+| 选择融合（sort+merge 一个 kernel，`a981b5d` 原型） | topk 512 行 1.08× → 整体 +2~3% | 中 | 128 行回退 0.92×，要先解决 CTA 粒度/负载均衡 |
+| score 微调（page lanes / unroll / grid） | 1~3% | 低 | 已接近调优上限 |
+| host（launcher 缓存 / NPU graph） | 小 batch 5~10% | 低 | rows≤64 有效，大 batch 无感 |
+| **单 kernel 内 AIC/AIV 分工（选择与 score 重叠）** | **+25~30%** | 极高 | 唯一能到 0.95 的路；Triton 表达不了，需 AscendC/custom op |
+
+## 8. 结论与建议
+
+1. **bf16 的 0.95 在 Triton 内不可达**：账本上它要求把 0.38 ms 的 topk 整段藏掉，
+   而 TensorView、手写流水、host 双流三条路分别被"固定开销"、"7% 尾巴"、
+   "平台无并发"否决（数据在上）。继续微调只能拿到 3~5%。
+2. **int8 的 0.95 差 6.6%**：先做选择融合（topk −10~20%）+ score 微调（−3%），
+   现实目标是 **0.92~0.93**；再往上同样卡在重叠。
+3. 下一步（按性价比）：
+   ① 选择融合的负载均衡（修 128 行回退，1~2 天，低风险）；
+   ② int8 score 再扫一轮 tile/unroll（0.5 天）；
+   ③ 若确实需要 0.95，评估 AscendC custom op——把选择放到 AIV、score 放 AIC，
+      参考 `11` 的 `MIX_AIC_1_2` 结构；这是产品级投入，不是 Triton 调优能覆盖的。
