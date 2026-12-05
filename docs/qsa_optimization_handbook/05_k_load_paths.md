@@ -51,8 +51,7 @@ keys = tl.load(k_ptrs)          # 多读 64/192 = 33% 的字节
 ```python
 _INTERIOR_UNMASKED_MAX_PAGES = 8192
 interior_unmasked = (
-    not is_int8                                  # int8 永远用带 mask：实测强开 +105 µs
-    and k_cache.is_contiguous()                  # 跨页相邻性只对连续 cache 成立
+    k_cache.is_contiguous()                      # 跨页相邻性只对连续 cache 成立
     and tiles_per_page == 1                      # 一页一个 tile 才"内页"概念
     and k_cache.shape[0] <= _INTERIOR_UNMASKED_MAX_PAGES
 )
@@ -114,5 +113,17 @@ affine 且 mask 是常量，描述符构造的收益抵不过开销。
 - 无 mask 路径要求 `k_cache.is_contiguous()`（否则"下一页"不邻接）且 `tiles_per_page==1`；
   多 tile/页时页内偏移会越界。
 - 最后一页必须回退到带 mask（`clamped_page > num_pages - PAGE_SPAN`），否则读越界。
-- int8 的 tile 只有 32 KiB，"多读 33%" 的相对代价更高，实测负收益——**不要因为
-  bf16 有效就顺手给 int8 打开**。
+- int8 曾因为 tile 只有 32 KiB、epilogue 更重而被排除在无 mask 路径之外（早期实测
+  强开 +105 µs）。**这条结论在 2026-12-05 重测时反转**：decode 的 dot M 收到真实
+  4 头、epilogue 重调之后，int8 的 mask 版本反而更慢：
+
+  | int8 kernel（14 shape，同批 CANN） | 带 mask | 无 mask |
+  | --- | ---: | ---: |
+  | 均值 SpeedUp | 0.829 | **0.854** |
+  | rows=512 | 1.570 ms | **1.467 ms** |
+  | rows=53 | 211 us | **185 us** |
+  | rows=32 | 137 us | **125 us** |
+
+  逐档 −3%~−13%（rows=1 持平）。16384 页时两者持平，所以共享的 8192 页阈值对
+  int8 同样适用。**结论：缓存/流水改动之后，载入路径的 A/B 必须重跑**；
+  对应提交 `bf6c5ac`。
