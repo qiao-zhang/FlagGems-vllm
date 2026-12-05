@@ -396,6 +396,30 @@ grid-stride 循环里先做 0-3 / 4-7 的 4 路，再做 SA1+SA2+第 9 组的 3 
 早已扫过；要再快只能让选择与打分并行（分组 + 手写同步，但 4 字节乘积 +
 k_scale gather 让它 +7%）。
 
+### 10.4.3 pad-free segsort（已落地）
+
+旧路径的 top-k 是 **pad + sort + merge**（3 个 kernel）；pad 只是把最后两行复制到
+一块 scratch，避免 sort 的段窗口越过行尾。现在 logits 多分配 **一个 segment 的
+slack**（`_get_logits(..., slack=seg_len)`），sort kernel 传 `pad_rows=0`，最后两行
+直接读 logits 尾部——pad kernel 和它的 ~2 µs 拷贝一起消失：
+
+| rows | 旧（pad+sort+merge） | 新（sort+merge） | 差 |
+| ---: | ---: | ---: | ---: |
+| 512 | 450.5 µs | 448.3 | −0.5% |
+| 128 | 129.6 | 127.0 | −2.0% |
+| 8 | 19.9 | 17.7 | **−10.9%** |
+
+（同进程 topk-only，int8/bf16 一致；选择逐行 bit-identical。）
+
+小 batch 收益最大，因为省的是固定 launch 开销。整算子：**int8 14-shape 均值
+0.918 → 0.938**（每一档都 −0.7~−3.9%），bf16 的 1/8/32/32 行 −3~−4.5%
+（≥56 行走 grouped，不受影响）。
+
+> 落地时踩过一次坑：清理死代码时把 `_SORT_PAD_DUMMY = {}` 一起删了，
+> `_get_sort_pad_dummy` 抛 NameError 被 `_select_topk` 的 except 吞掉、静默回退到
+> persistent——测试仍然全绿（persistent 也正确），但性能数字其实是 persistent 的。
+> 现在已补回，并在 A/B 里加了"选择逐行相同"的校验。
+
 ### 10.5 现在还剩什么
 
 1. **merge ~7~10%**：grid 调到 −15%、两级已合成一个 kernel（再省 0.4~4%），

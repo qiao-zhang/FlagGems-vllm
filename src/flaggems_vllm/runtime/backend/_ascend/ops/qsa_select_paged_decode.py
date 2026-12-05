@@ -32,17 +32,16 @@ whose visible columns all fit ``block_topk`` skip scoring entirely, and
 ``columns <= block_topk`` skips the whole pipeline (the answer is [0,
 visible) + -1 without any score).  Shapes that cannot use the dot path
 (heads > 16 or non-pow2 head_dim) raise NotImplementedError.
-Top-k dispatches between two backends when the flagtree build provides the
-TLE custom ops (e.g. flagtree 0.7.1a1 + bishengir 1.2.0 via PATH): the shared
-``top_k_per_row_prefill`` pipeline (``visible_blocks`` handed in as row ends,
-so the decode ranges kernel is skipped) up to ``_TLE_TOPK_MAX_ROWS`` = 64
-rows, and the Ascend ``persistent_topk`` beyond.  Inside that window the
-shared pipeline routes to its seg-sort fast path (3 launches incl. its pad
-kernel) and measures 1.4-1.5x ``persistent_topk`` at 64 rows (0.076 vs
-0.113 ms on 910B, columns=16896, k=512, identical sets); above 64 rows its
-routing switches to the ~11-launch threshold pipeline, which is why this
-module hands wider batches to persistent_topk instead.  The split is a QSA
-choice: ``top_k_per_row_prefill`` itself is unmodified.
+Top-k runs the shared seg-sort kernels directly when the flagtree build
+provides the TLE custom ops and the geometry is exact (``k == 512``, at most
+7 segments, props scratch within budget): ``_run_segsort_nopad`` launches
+just the segment sort and the merge, and the sort reads the last rows' tail
+in place because the logits buffer is allocated with one segment of slack
+(``_get_logits(..., slack=seg_len)``).  That is one launch fewer than the
+shared route's pad + sort + merge, worth -11% of the top-k at rows=8 and
+-0.5..-2% at 128..512.  Everything else (k != 512, > 7 segments, no TLE)
+falls back to ``persistent_topk``.  ``top_k_per_row_prefill`` itself is
+unmodified.
 Wide bf16 batches (>= 56 rows, columns in the 8-9 group window) instead
 take the grouped path: the cube stores the relu'd dot products of a 10-page
 group into a per-group GM workspace, the vector reduces the heads and runs
@@ -81,17 +80,16 @@ from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     SEGSORT_MAX_VOCAB,
     SEGSORT_SEG,
-    _run_segsort_route,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _TLE_IMPORT_OK,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    SORT_TMP_MUL,
+    _ascend_topk_seg_merge_kernel,
+    _ascend_topk_seg_sort_kernel,
     _merge4_exhaust,
     _SORT_IMPL_BASE,
-)
-from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
-    _top_k_per_row_prefill as _tle_top_k_with_ranges,
 )
 
 try:
@@ -384,8 +382,6 @@ _TLE_TOPK_BAD_VOCAB: set = set()  # per-vocab compile failures (UB overflow)
 #   * vocab > 32768: outside the probed scope
 #   * rowsort UB-overflows at vocab 5632-6144 (and possibly lower): those
 #     raise at compile time and are caught per-vocab into _TLE_TOPK_BAD_VOCAB
-_TLE_TOPK_SEG_LEN = 2048  # upstream segment width up to 8 segments
-_TLE_TOPK_MAX_SEGS = 7
 
 # Rows split between the two topk backends (measured on 910B,
 # columns=16896, k=512).  The shared top_k_per_row_prefill pipeline routes to
@@ -393,7 +389,6 @@ _TLE_TOPK_MAX_SEGS = 7
 # the ~11-launch threshold pipeline, so QSA hands wider batches to
 # persistent_topk instead.  Both branches are unmodified shared operators;
 # this constant is QSA's own dispatch policy.
-_TLE_TOPK_MAX_ROWS = 64
 
 # For wider batches the shared pipeline would route to its ~11-launch
 # threshold pipeline, so QSA used persistent_topk (4 launches: trivial +
@@ -403,21 +398,27 @@ _TLE_TOPK_MAX_ROWS = 64
 # The route is private to top_k_per_row_prefill, so every guard it relies on
 # is re-checked here and any failure falls back to persistent_topk.
 _QSA_SEGSORT_BYTES = 96 * 1024 * 1024  # props scratch: rows*slots*2k*4
-_QSA_SEGSORT_DIRECT = True
 
 
-def _qsa_segsort_direct(columns: int, rows: int, k: int) -> bool:
-    """Whether the shared seg-sort route can serve this batch exactly."""
-    if not _QSA_SEGSORT_DIRECT or k != 512 or columns > SEGSORT_MAX_VOCAB:
-        return False
-    seg_len = SEGSORT_SEG if columns <= 8 * SEGSORT_SEG else 2 * SEGSORT_SEG
-    segs = triton.cdiv(columns, seg_len)
-    if segs > 7:
-        # Exactly 8 segments measures inexact (the second merge level holds
-        # four ways and drops the fifth); stay on persistent_topk.
-        return False
-    slots = segs + (1 if segs > 4 else 0)
-    return rows * slots * 2 * k * 4 <= _QSA_SEGSORT_BYTES
+_SORT_PAD_DUMMY: dict = {}
+
+
+def _get_sort_pad_dummy(device) -> torch.Tensor:
+    """One-element scratch passed as the pad tensor when ``pad_rows == 0``.
+
+    With ``pad_rows=0`` the sort kernel's ``row_id >= num_rows - pad_rows``
+    branch is never taken, so this buffer is never read; the tail rows read
+    the logits buffer directly (allocated with one segment of slack).
+    """
+    buf = _SORT_PAD_DUMMY.get(device)
+    if buf is None:
+        buf = torch.empty((1,), dtype=torch.float32, device=device)
+        _SORT_PAD_DUMMY[device] = buf
+    return buf
+
+
+_TLE_TOPK_SEG_LEN = 2048  # upstream segment width up to 8 segments
+_TLE_TOPK_MAX_SEGS = 7
 
 
 def _tle_topk_safe(columns: int) -> bool:
@@ -433,6 +434,55 @@ def _tle_topk_safe(columns: int) -> bool:
     return triton.cdiv(columns, seg_len) <= _TLE_TOPK_MAX_SEGS
 
 
+def _segsort_geometry(rows: int, columns: int, topk: int):
+    """``(seg_len, segs, slots)`` for the shared seg-sort geometry or None."""
+    if topk != _GROUPED_TOPK or not _tle_topk_safe(columns):
+        return None
+    seg_len = SEGSORT_SEG if columns <= 8 * SEGSORT_SEG else 2 * SEGSORT_SEG
+    segs = triton.cdiv(columns, seg_len)
+    if segs > 7:  # exactness limit of the shared merge
+        return None
+    slots = segs + (1 if segs > 4 else 0)
+    if rows * slots * 2 * topk * 4 > _QSA_SEGSORT_BYTES:
+        return None
+    return seg_len, segs, slots
+
+
+def _run_segsort_nopad(logits, visible, out, rows, columns, topk, geometry) -> None:
+    """Seg-sort top-k without the pad kernel (2 launches instead of 3)."""
+    seg_len, segs, slots = geometry
+    padw = segs * seg_len
+    props = _get_grouped_props(logits.device, rows, slots, topk)
+    starts = _get_row_starts(logits.device, rows)
+    _ascend_topk_seg_sort_kernel[(rows * segs,)](
+        logits,
+        starts,
+        visible,
+        _get_sort_pad_dummy(logits.device),
+        props,
+        logits.stride(0),
+        rows,
+        0,  # pad_rows: never take the copy branch
+        TOPK=topk,
+        SEGS=segs,
+        SLOTS=slots,
+        SEG_LEN=seg_len,
+        PADW=padw,
+        TMP_SZ=seg_len * SORT_TMP_MUL,
+        SORT_IMPL=_SORT_IMPL_BASE,
+    )
+    _ascend_topk_seg_merge_kernel[(rows,)](
+        starts,
+        visible,
+        props,
+        out,
+        TOPK=topk,
+        SEGS=segs,
+        SLOTS=slots,
+        SEG_LEN=seg_len,
+    )
+
+
 def _select_topk(
     logits,
     visible_blocks,
@@ -441,68 +491,33 @@ def _select_topk(
     columns,
     block_topk,
     decode_query_len,
+    geometry=None,
 ) -> None:
     if (
         _TLE_TOPK_ENABLED
         and os.environ.get(_TLE_TOPK_ENV, "auto").lower() != "persistent"
         and decode_query_len == 1
-        # inclusive: the segsort route covers rows <= 64 and still beats
-        # persistent_topk there (measured 74us vs 110us at 64 rows)
-        and rows <= _TLE_TOPK_MAX_ROWS
         and columns not in _TLE_TOPK_BAD_VOCAB
-        and _tle_topk_safe(columns)
+        and geometry is not None
     ):
         try:
-            # row i covers [0, visible_blocks[i]): hand the ranges to the
-            # prefill pipeline directly and skip the decode ranges kernel
-            # (and its two temporaries) entirely.
-            _tle_top_k_with_ranges(
+            # Two launches (sort + merge); the tail read uses the logits slack.
+            _run_segsort_nopad(
                 logits,
-                _get_row_starts(logits.device, rows),
                 visible_blocks,
                 block_indices,
                 rows,
-                logits.stride(0),
-                logits.stride(1),
-                block_topk,
-            )
-            return
-        except Exception as exc:
-            # route-specific compile failure (e.g. rowsort UB overflow):
-            # blacklist this vocab only — other vocab sizes stay on TLE
-            _TLE_TOPK_BAD_VOCAB.add(columns)
-            warnings.warn(
-                "[flaggems_vllm] Ascend TLE top_k_per_row_decode failed for "
-                f"columns={columns} ({type(exc).__name__}); that vocab size "
-                "falls back to persistent_topk",
-                stacklevel=2,
-            )
-    if (
-        _TLE_TOPK_ENABLED
-        and decode_query_len == 1
-        and columns not in _TLE_TOPK_BAD_VOCAB
-        and _tle_topk_safe(columns)
-        and _qsa_segsort_direct(columns, rows, block_topk)
-    ):
-        global _QSA_SEGSORT_DIRECT
-        try:
-            _run_segsort_route(
-                logits,
-                _get_row_starts(logits.device, rows),
-                visible_blocks,
-                block_indices,
-                rows,
-                logits.stride(0),
-                block_topk,
                 columns,
+                block_topk,
+                geometry,
             )
             return
         except Exception as exc:  # noqa: BLE001 - fall back, never break the op
-            _QSA_SEGSORT_DIRECT = False
+            _TLE_TOPK_BAD_VOCAB.add(columns)
             warnings.warn(
                 "[flaggems_vllm] Ascend QSA seg-sort route failed for "
-                f"columns={columns} ({type(exc).__name__}); switching to "
-                "persistent_topk for the rest of the process",
+                f"columns={columns} ({type(exc).__name__}); that vocab size "
+                "falls back to persistent_topk",
                 stacklevel=2,
             )
     # persistent_topk asserts k in (512, 1024, 2048); see the module docstring.
@@ -1383,12 +1398,18 @@ def qsa_select_paged_decode(
                 BLOCK=_FILL_BLOCK,
             )
             return
-        # No tail slack: the shared top-k always runs its pad kernel.
+        # One segment of slack after the last row lets the seg-sort read its
+        # tail in place, which removes the pad kernel from the top-k route.
+        sort_geom = (
+            _segsort_geometry(rows, columns, block_topk)
+            if _TLE_TOPK_ENABLED and decode_query_len == 1
+            else None
+        )
         logits = _get_logits(
             rows,
             columns,
             q.device,
-            slack=0,
+            slack=sort_geom[0] if sort_geom is not None else 0,
         )
         # One dot per page when a page fits a single BLOCK_N (page_size 192 ->
         # BLOCK_N 256); wider pages keep the tile loop inside the page body.
@@ -1504,6 +1525,7 @@ def qsa_select_paged_decode(
             columns,
             block_topk,
             decode_query_len,
+            geometry=sort_geom,
         )
 
 
