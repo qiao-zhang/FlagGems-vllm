@@ -378,6 +378,24 @@ grid-stride 循环里先做 0-3 / 4-7 的 4 路，再做 SA1+SA2+第 9 组的 3 
 小 batch 收益更大（launch 占比高）。14-shape 均值 0.793 → **0.803**。
 `_GROUPED_FUSED_MERGE=False` 可回退到两 kernel 形态（保留作 A/B/保险）。
 
+### 10.4.2 int8 score 的 profile（rows=512，旧路径）
+
+| 指标 | 值 |
+| --- | ---: |
+| kernel 时间 | ~800 µs（bench 925 µs） |
+| cube（mac） | 11.4% |
+| MTE1 | 37% |
+| MTE2 | 44% |
+| fixpipe | 30% |
+| scalar | 66%（cube_stall 398 µs） |
+| GM→L1 | 51 MB/block × 20 ≈ 1.0 GB ≈ **1.3 TB/s** |
+
+和 bf16 不同：int8 的 K 只有 1 字节，**MTE1/MTE2 都还有空余（37%/44%）**，
+不是带宽 roofline，而是"页内 dot→fixpipe→vector 尾巴"的依赖延迟（scalar 66%、
+其中等 cube 50%）。所以 int8 的分数卡在 0.92 附近，旋钮（unroll/stages/lanes）
+早已扫过；要再快只能让选择与打分并行（分组 + 手写同步，但 4 字节乘积 +
+k_scale gather 让它 +7%）。
+
 ### 10.5 现在还剩什么
 
 1. **merge ~7~10%**：grid 调到 −15%、两级已合成一个 kernel（再省 0.4~4%），
