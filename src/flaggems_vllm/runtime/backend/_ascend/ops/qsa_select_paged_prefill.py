@@ -15,6 +15,7 @@
 """Paged QSA selection for Ascend: BF16/INT8 scores, group indices."""
 
 import os
+import warnings
 from functools import lru_cache
 
 import torch
@@ -28,6 +29,10 @@ from flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode import (
     _fill_visible_indices,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    SEGSORT_SEG,
+    _run_segsort_route,
+)
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _TLE_IMPORT_OK as _TLE_TOPK_OK,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
@@ -39,6 +44,24 @@ from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
 # routing there, so QSA hands them to persistent_topk instead — 2-3 launches
 # at a small device cost, without touching the shared operator.
 _QSA_SEGSORT_ROWS = 64
+
+# Wider batches used to fall back to persistent_topk (4 launches) because the
+# shared pipeline switches to its ~11-launch threshold route past 64 rows.
+# Calling the shared seg-sort route directly is cheaper: pad + sort + merge
+# (3 launches), same hardware sort.  Measured top-k only: 128x16896 174->129 us,
+# 512x16896 563->453 us, 128x8192 68->62 us, 512x8192 243->213 us.
+_QSA_SEGSORT_BYTES = 96 * 1024 * 1024  # props scratch: rows*slots*2k*4
+_QSA_SEGSORT_DIRECT = True
+
+
+def _qsa_can_direct(rows: int, width: int, k: int) -> bool:
+    """Whether the shared seg-sort route can serve this chunk exactly."""
+    if not _QSA_SEGSORT_DIRECT or k != 512 or not _qsa_segsort_exact(width):
+        return False
+    seg_len = SEGSORT_SEG if width <= 8 * SEGSORT_SEG else 2 * SEGSORT_SEG
+    segs = triton.cdiv(width, seg_len)
+    slots = segs + (1 if segs > 4 else 0)
+    return rows * slots * 2 * k * 4 <= _QSA_SEGSORT_BYTES
 
 
 def _qsa_segsort_exact(columns: int) -> bool:
@@ -937,6 +960,36 @@ def qsa_select_paged_prefill(
                     chunk.stride(1),
                     k,
                 )
+            elif _TLE_TOPK_OK and _qsa_can_direct(count, width, k):
+                global _QSA_SEGSORT_DIRECT
+                try:
+                    _run_segsort_route(
+                        chunk,
+                        row_starts[:count],
+                        visible_chunk,
+                        output_chunk,
+                        count,
+                        chunk.stride(0),
+                        k,
+                        width,
+                    )
+                except Exception as exc:  # noqa: BLE001 - never break the op
+                    _QSA_SEGSORT_DIRECT = False
+                    warnings.warn(
+                        "[flaggems_vllm] Ascend QSA prefill seg-sort route "
+                        f"failed for width={width} ({type(exc).__name__}); "
+                        "switching to persistent_topk for the rest of the "
+                        "process",
+                        stacklevel=2,
+                    )
+                    persistent_topk(
+                        chunk,
+                        visible_chunk,
+                        output_chunk,
+                        workspace,
+                        k=k,
+                        max_seq_len=width,
+                    )
             else:
                 persistent_topk(
                     chunk,
