@@ -229,8 +229,30 @@ copy_matrix_cc_to_gm_intrin<int32_t, half>(args);   // args.pre_quant = VDEQF16,
 
 **还没做的**：把 `mma_tile` 和 fixpipe 串起来、在 Triton kernel 里用
 `@dialect(name="cann", file=...)` 调通，并对一页 K（192×128）做数值与吞吐对比。
-这是下一步的实际工作量（约 1~2 天），风险点在于 L1/L0 的布局参数
-（NZ fractal、`src_stride`/`dst_D`）和逐通道 scale 的 uint64 编码。
+风险点在于 L1/L0 的布局参数（NZ fractal、`src_stride`/`dst_D`）和逐通道 scale
+的 uint64 编码。
+
+### 2026-12-05 决定性的 A/B：这个 epilogue 本来就是免费的
+
+在动手写 AscendC 之前，先量了"fixpipe 反量化到底能省多少"——直接改 int8 score
+kernel 的每页 epilogue（`docs/qsa_tutorials/assets/` 里的探针同构），三种写法：
+
+| epilogue | rows=512 | rows=128 | rows=64 |
+| --- | ---: | ---: | ---: |
+| 现状：`relu(dot).to(fp32) * qs` → sum → `* ks` | 2636.9 µs | 669.4 µs | 346.6 µs |
+| fixpipe 式：硬件做 relu+ks，vector 只 `sum(x*qs)` | 2634.3 µs | 668.9 µs | 346.1 µs |
+| 去掉 qs 乘 | 2638.6 µs | 669.6 µs | 347.0 µs |
+| relu + 先 sum 再 cast | 2636.4 µs | 669.5 µs | 346.2 µs |
+
+**四者差异 < 0.2%**（同进程交替）。也就是说 int8 的每页 epilogue 已经被 cube/DMA
+完全盖住，`10.6` 里那个"288 µs"是**孤立微基准**的数字，不在 score kernel 的关键路径上。
+
+所以：**fixpipe 反量化对现有 int8 score kernel 的直接收益 ≈ 0**，不值得为它写
+AscendC 自定义算子。它唯一还剩的用武之地是 int8 **分组路径**——把乘积从 4 字节压到
+fp16 的 2 字节、并省掉按列 `k_scale` 的 gather（那正是 int8 grouped 现在 +7% 的两个
+来源，见 `10.12`）；但分组路径本身还没转正，这个收益的量级也不值得单独开一个
+AscendC 项目。结论：**先不做**，把 `mma_tile+fixpipe` 的原型留作"如果以后要做
+int8 分组的 2 字节中间表示"的备用方案。
 
 ---
 
