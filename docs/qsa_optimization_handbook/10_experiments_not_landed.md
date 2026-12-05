@@ -443,6 +443,24 @@ vector `sync_block_wait`），**没有 vector→cube 的回写等待**。之前"
 端到端 bf16 kernel 均值 **0.716 → 0.777**。代价：workspace 是 `groups` 个 slot/行
 （rows=512 约 75 MB），后续可以用 2~3 个 slot + 复用事件把内存降下来。
 
+**int8 实测（已实现、正确，但不划算，没有启用）**：
+
+| 形态 | 结果 |
+| --- | --- |
+| int8 grouped（auto sync） | capture 1.000000、512/512 与旧路径一致，但 rows=512 **+57%**（2093 vs 1331 µs） |
+| int8 grouped（手写同步） | 同样精确，rows=512 **+7.1%**、256 +6.7%、128 +12%、64 +17% |
+
+原因：int8 的 K 只有 1 字节，旧路径本身很快（score 925 + topk 450）；分组路径要把
+**每个乘积按 4 字节 int32** 落 GM（bf16 路径只有 2 字节、且不需要按列乘 `k_scale`），
+再加上"把每组 10 页的 `k_scale` gather 成一条 `[SEG]` 向量"的额外向量工作，正好把
+重叠省下的时间吃回去。要让 int8 也赚，需要把乘积压成 2 字节或让 fixpipe 直接出
+已量化的中间值，这两条在当前 Triton/fixpipe 接口下都做不到。
+
+顺带修掉了一个编译器坑：在 `disable_auto_inject_block_sync` + `sync_block` 的 kernel 里，
+`tl.maximum(int32_dot, 0)`（或 `int32_dot.to(fp32)`）紧挨着 store 会被错误地降成
+**float 位模式的裸搬**。把 relu 挪到 vector 侧（store 原始 int32、load 后再
+`maximum(x, 0)`）就正确了。
+
 ### 10.12.3 为什么不用 4096 宽的组（8 路以内）
 
 如果坚持"组数 ≤ 8"（共享 merge kernel 的安全区），每组要 ≥ 2112 列，排序宽度
