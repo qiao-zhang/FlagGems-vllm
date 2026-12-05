@@ -51,6 +51,11 @@ for tile in tl.range(lane_page, num_tiles, page_stride, ...):
   （bf16 4→2：rows=128/512 −4.7%/−1.8%；int8 1→2：−6.6%/−3.9%；lane=8 是 +20%）。
 - 为什么 int8 以前是 1 条 lane：它的 tile 只有 32 KiB，lane 多了反而排队；
   M 收窄后每 lane 的 epilogue 变轻，2 条才划算。
+- 2026-12-05 在 int8 unroll=8 / stages=1 定稿后再扫：int8 在 **rows≥256 又回到 1 条 lane**
+  （交替 A/B：512 −1.7~−3.5%、320 −4.2%、256 −0.6~−2.4%）。128 行两轮结果正负翻转
+  （+2.6% / −2.8%），所以门槛放在 **256**；64/53/32 仍是 2 条。bf16 保持 2 条。
+  实现：`_SCORE_PAGE_LANES_INT8` + `_SCORE_INT8_ONE_LANE_ROWS`，dispatch 里按
+  dtype 和行数选，`lanes` 再走原来的 `rows >= cores` 判断。
 
 ## 4. 参考实现 / 对照
 

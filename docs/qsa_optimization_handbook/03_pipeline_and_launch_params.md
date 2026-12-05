@@ -39,7 +39,7 @@ DMA/描述符数量"**。
 _SCORE_UNROLL = 4              # bf16：4 仍然最好（8 会 +25%）
 _SCORE_UNROLL_INT8 = 8         # int8：tile 只有 32 KiB、epilogue 更重，8 才够
 _SCORE_NUM_STAGES = 1          # 显式给 1（默认 2 更慢）
-_SCORE_PAGE_LANES = 2          # 两种 dtype 都是 2（见 02）
+_SCORE_PAGE_LANES = 2          # bf16；int8 rows>=256 用 1（见 02）
 _SCORE_NUM_WARPS = 4           # 重扫 1/2/4/8：噪声级，不动
 ```
 
@@ -58,6 +58,7 @@ kernel[grid](..., UNROLL=_unroll, num_stages=_SCORE_NUM_STAGES, num_warps=_SCORE
 | int8 | 128 / 512 | unroll4 / ns2 | **unroll8** / ns1 | −5.6% / −5.7% |
 | bf16 | 128 / 512 | lane=4 | **lane=2** | −4.7% / −1.8% |
 | int8 | 128 / 512 | lane=1 | **lane=2** | −6.6% / −3.9% |
+| int8 | 256 / 320 / 512 | lane=2 | **lane=1** | −0.6~−2.4% / −4.2% / −1.7~−3.5% |
 
 组合后 op 级（4 轮交替，对比调参前）：
 

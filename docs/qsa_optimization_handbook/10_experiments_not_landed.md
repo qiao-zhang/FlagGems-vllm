@@ -55,6 +55,20 @@
 **可泛化的教训**：融合省的是"launch + 交接"，但如果因此**丢掉细粒度调度**，
 收益会被吃掉。判断标准应该是"每 CTA 的任务长度是否仍然足够短"。
 
+**2026-12-05 补测（decode 的真实宽度 16896 = 4×4096 + 512）**：把原型扩成
+5 段（4 段 4096 + 1 段 512），归并按生产 `_ascend_topk_seg_merge_kernel` 的
+两级形状（4 路 → SA，再 SA + 第 5 路）原样搬进同一个 kernel：
+
+| 形态 | 结果 |
+| --- | --- |
+| cols=16384（4 段，单次 4 路归并，原型） | ✅ 逐行精确，rows=512 **1.06×**、rows=128 **0.89×** |
+| cols=16896 / 20480（5 段，kernel 内两次归并） | ❌ `vector core exception`（两种宽度都复现） |
+| 5 段，只把归并搬进 kernel（props 由生产 sort 预填） | 不崩，但结果不精确（丢 proposal） |
+
+结论：**5 段的融合在当前编译器上不可用**——同一个 kernel 里两次
+`merge_exhaust_sort4`（way 数 4 和 2）就是 `10.7` 里记录的"动态 way/长度"形态。
+decode 的宽度固定是 5 段，所以这条融合只能停在 4 段的原型上，无法落地。
+
 ---
 
 ## 10.3 手写 TLE 流水（score kernel）
@@ -286,3 +300,34 @@ prod = tl.dot(q, tl.trans(keys))        # 'expected cbuf, but provided ub'
 即每次 gather 约 **4.6us** 固定开销；而现状逐页 affine load 折合 **~35ns/页**。
 bf16 一页 48KB，UB 只放得下 2~3 页——一次 gather 覆盖不了足够多的页来摊薄，
 所以在 decode 这种"页多、页小"的形态里不成立。
+
+## 10.11 两页一次 dot（N=512，省一半页循环标量）
+
+**想法**：score 是 scalar 主导（`11`：90%），每页一次循环控制/页表标量。把相邻
+两个逻辑页的 K tile 拼成一个 `[512, 128]` 的 dot（N=512），页循环次数减半，
+标量开销应随之减半——理论上 score 能 −20~30%。
+
+**实测**（微基准 `/tmp/opencode/probe_two_page_dot.py`，只有 join + reshape + dot）：
+
+```python
+k0 = tl.load(k_ptr + n[:, None] * D + d[None, :])            # [256, 128]
+k1 = tl.load(k_ptr + (BN + n)[:, None] * D + d[None, :])     # [256, 128]
+kk = tl.reshape(tl.permute(tl.join(k0, k1), (2, 0, 1)), (2 * BN, D))
+prod = tl.dot(q, tl.trans(kk), out_dtype=tl.int32)
+```
+
+bf16 和 int8 都编不过，bishengir 报：
+
+```
+[ConvertLinalgIRToBinary] encounters error:
+[hivm-bind-sub-block] revert ...: bubble-up or verification failed
+[NOTE] Ub overflow detected; ...
+```
+
+拼接后的 tile 是 `[512,128]`（bf16 128 KB / int8 64 KB），再加上 dot 的 staging，
+超出 192 KB UB；`join/permute/reshape` 还会多一份中间拷贝。把 tile 缩到
+`[2,128,128]`（每页 128 列）虽然放得下，但每页仍要 1.5 个 tile，页循环次数并没有
+减少——等于回到现状。
+
+**可泛化的教训**：在 UB 只有 192 KB 的硬件上，"用更宽的 tile 摊薄标量"会被
+**tile 的字节数**卡死；能摊薄的宽度上限就是"一个 page tile"（page 192 → BLOCK_N 256）。
