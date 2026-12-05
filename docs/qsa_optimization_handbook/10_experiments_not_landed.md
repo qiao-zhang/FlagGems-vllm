@@ -203,6 +203,35 @@ Triton kernel（ccec 编译成 aicore bitcode，缓存在 `~/.triton/cache`）�
   gather——这正是 int8 grouped 现在 +7% 的两大来源，做完有机会转成 −5~−10%；
 - 风险：自定义 matmul 的流水要自己调，未必能达到编译器现在的 cube 利用率。
 
+### 2026-12-05 原型第一步：ccec 自定义算子能发出 VDEQF16
+
+`docs/qsa_tutorials/assets/asc_fixpipe_deq_probe.cpp` 是一个**编译级**探针：
+一个 `extern "C" __aicore__ _mlir_ciface_*` 函数，参数是 `__cc__ int32`（L0C）、
+`__gm__ half`、`__cbuf__ float`（逐通道 scale），函数体
+
+```cpp
+set_fpc(((uint64_t)fp >> 7) << 8);
+pipe_barrier(PIPE_FIX);
+copy_matrix_cc_to_gm_intrin<int32_t, half>(args);   // args.pre_quant = VDEQF16, pre_relu = 1
+```
+
+用
+`ccec --cce-aicore-arch=dav-c220-cube -I <AscendNPU-IR>/bishengir/lib/Template/include ... -emit-llvm -c`
+**编译通过**（只有一个 `__aicore__` 重定义的 warning）。说明：
+
+- `VDEQF16 + pre_relu` 在 ccec 这条路上是可表达的（bishengir 那条路不行，见上）；
+- 逐通道 scale 的写法就是 `set_fpc((addr>>7)<<8)` + `PIPE_FIX` barrier，
+  与 `pto/npu/a2a3/SetQuantVector.hpp` 完全一致；
+- Template 库里还带现成的 MLIR 包装
+  `_mlir_ciface_mma_tile_*` / `_mlir_ciface_fixpipe_*`（FixpipeUtils.h /
+  LocalMmadUtils.h），生产版自定义算子可以直接调它们，不必手写
+  L1→L0A/L0B 的 fractal 搬运。
+
+**还没做的**：把 `mma_tile` 和 fixpipe 串起来、在 Triton kernel 里用
+`@dialect(name="cann", file=...)` 调通，并对一页 K（192×128）做数值与吞吐对比。
+这是下一步的实际工作量（约 1~2 天），风险点在于 L1/L0 的布局参数
+（NZ fractal、`src_stride`/`dst_D`）和逐通道 scale 的 uint64 编码。
+
 ---
 
 ## 10.7 用 O(n) 选择替换排序（radix / histogram）
