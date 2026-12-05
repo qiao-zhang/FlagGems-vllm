@@ -250,7 +250,7 @@ def main():
     dec = importlib.import_module(
         "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
     )
-    tmp_sz = pt._psegmerge_sort_tmp_size(SEG, TOPK, pt._PSEGMERGE_SORT_S4096_K129_512)
+    sort_impl, tmp_sz = pt._segmerge_sort_config(SEG, TOPK)
     if args.cols % SEG:
         raise SystemExit("this prototype assumes whole segments (cols % 4096 == 0)")
 
@@ -281,7 +281,7 @@ def main():
                     SEGS=segs,
                     SEG=SEG,
                     TMP_SZ=tmp_sz,
-                    SORT_IMPL=pt._PSEGMERGE_SORT_S4096_K129_512,
+                    SORT_IMPL=sort_impl,
                     GRID=g,
                     num_warps=4,
                 )
