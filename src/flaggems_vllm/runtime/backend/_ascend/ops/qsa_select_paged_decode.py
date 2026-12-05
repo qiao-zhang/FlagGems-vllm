@@ -109,6 +109,13 @@ _SCORE_NUM_STAGES = 1
 # +20%).  Rows below the core count keep the cores//rows split so a tiny batch
 # still fills the device.
 _SCORE_PAGE_LANES = 2
+# int8 prefers a single page lane once the batch is four cube-core widths
+# wide.  Interleaved A/B (full op, 910B4, three rounds, unroll 8 / stages 1):
+# rows=512 -2.1~-3.5%, 320 -3.5%, 256 -1.7~-4.1%; 128 is a coin flip
+# (+2.6%/-2.8% across rounds) and 64/32/53 want two lanes, so the threshold
+# sits at 256.  bf16 keeps two lanes (-3.5% at 512 otherwise).
+_SCORE_PAGE_LANES_INT8 = 1
+_SCORE_INT8_ONE_LANE_ROWS = 256
 # Largest head count the score kernel serves (the dot's M must cover it).
 _SCORE_MAX_HEADS = 16
 # Dot M used when the device has not been verified to accept M < 16.
@@ -733,7 +740,10 @@ def qsa_select_paged_decode(
         # _SCORE_PAGE_LANES lanes (measured optimum for bf16 and int8 alike);
         # below that, keep splitting by cores//rows so a small batch still
         # fills the device.
-        grid1 = _SCORE_PAGE_LANES if rows >= cores else max(1, cores // grid0)
+        lanes = _SCORE_PAGE_LANES
+        if is_int8 and rows >= _SCORE_INT8_ONE_LANE_ROWS:
+            lanes = _SCORE_PAGE_LANES_INT8
+        grid1 = lanes if rows >= cores else max(1, cores // grid0)
         grid = (grid0, grid1)
         _qsa_mqa_paged_score_page_kernel[grid](
             q,
