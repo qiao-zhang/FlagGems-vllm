@@ -65,6 +65,11 @@ from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK, _get_logi
 from flaggems_vllm.runtime import torch_device_fn
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    SEGSORT_MAX_VOCAB,
+    SEGSORT_SEG,
+    _run_segsort_route,
+)
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _TLE_IMPORT_OK,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
@@ -217,6 +222,30 @@ _TLE_TOPK_MAX_SEGS = 7
 # this constant is QSA's own dispatch policy.
 _TLE_TOPK_MAX_ROWS = 64
 
+# For wider batches the shared pipeline would route to its ~11-launch
+# threshold pipeline, so QSA used persistent_topk (4 launches: trivial +
+# seg_sort + merge_level + merge_final).  Calling the shared seg-sort route
+# directly is cheaper: 3 launches (pad + sort + merge) and the same hardware
+# sort, measured at columns=16896 rows=128 186->130 us, rows=512 574->457 us.
+# The route is private to top_k_per_row_prefill, so every guard it relies on
+# is re-checked here and any failure falls back to persistent_topk.
+_QSA_SEGSORT_BYTES = 96 * 1024 * 1024  # props scratch: rows*slots*2k*4
+_QSA_SEGSORT_DIRECT = True
+
+
+def _qsa_segsort_direct(columns: int, rows: int, k: int) -> bool:
+    """Whether the shared seg-sort route can serve this batch exactly."""
+    if not _QSA_SEGSORT_DIRECT or k != 512 or columns > SEGSORT_MAX_VOCAB:
+        return False
+    seg_len = SEGSORT_SEG if columns <= 8 * SEGSORT_SEG else 2 * SEGSORT_SEG
+    segs = triton.cdiv(columns, seg_len)
+    if segs > 7:
+        # Exactly 8 segments measures inexact (the second merge level holds
+        # four ways and drops the fifth); stay on persistent_topk.
+        return False
+    slots = segs + (1 if segs > 4 else 0)
+    return rows * slots * 2 * k * 4 <= _QSA_SEGSORT_BYTES
+
 
 def _tle_topk_safe(columns: int) -> bool:
     """Whether the shared seg-sort geometry is exact for this width.
@@ -273,6 +302,34 @@ def _select_topk(
                 "[flaggems_vllm] Ascend TLE top_k_per_row_decode failed for "
                 f"columns={columns} ({type(exc).__name__}); that vocab size "
                 "falls back to persistent_topk",
+                stacklevel=2,
+            )
+    if (
+        _TLE_TOPK_ENABLED
+        and decode_query_len == 1
+        and columns not in _TLE_TOPK_BAD_VOCAB
+        and _tle_topk_safe(columns)
+        and _qsa_segsort_direct(columns, rows, block_topk)
+    ):
+        global _QSA_SEGSORT_DIRECT
+        try:
+            _run_segsort_route(
+                logits,
+                _get_row_starts(logits.device, rows),
+                visible_blocks,
+                block_indices,
+                rows,
+                logits.stride(0),
+                block_topk,
+                columns,
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - fall back, never break the op
+            _QSA_SEGSORT_DIRECT = False
+            warnings.warn(
+                "[flaggems_vllm] Ascend QSA seg-sort route failed for "
+                f"columns={columns} ({type(exc).__name__}); switching to "
+                "persistent_topk for the rest of the process",
                 stacklevel=2,
             )
     # persistent_topk asserts k in (512, 1024, 2048); see the module docstring.
