@@ -39,10 +39,10 @@ score[row, c] = ( Σ_h relu( q[row,h] · k[c] ) * w[h] ) / sqrt(D)
 
 ## 2. 当前性能与路由（2026-12-07，BLOCK_N=192 后）
 
-14 个 benchmark shape（kernel 模式、算术平均）：**bf16 1.027、int8 0.976**；
-28 个 (shape, dtype) 合在一起 **1.002**（几何 0.965、中位 0.906、延迟加权 0.879）。
-最近几次运行的 bf16 均值是 0.841 / 0.866 / 0.896 / 1.027、int8 是 0.951 / 0.964 /
-0.974 / 0.976——同一 commit 未改动的形状也会有 ±5~12% 的漂移，**绝对均值只作趋势，
+14 个 benchmark shape（kernel 模式、算术平均）：**bf16 1.031、int8 1.003**；
+28 个 (shape, dtype) 合在一起 **1.017**（几何 0.986、中位 0.939、延迟加权 0.909）。
+最近几次运行的 bf16 均值是 0.841 / 0.896 / 1.027 / 1.031、int8 是 0.964 /
+0.974 / 1.003——同一 commit 未改动的形状也会有 ±5~12% 的漂移，**绝对均值只作趋势，
 结论一律以同进程 A/B 为准**（纪律见 §6）。逐形状的数字与路由见
 `13_decode_gap_to_095.md` §11。
 
@@ -50,13 +50,13 @@ decode，rows=512、columns=16896（88 页 × 192）、k=512，**kernel 模式**
 
 | 路径 | 组成 | 合计 | 备注 |
 | --- | --- | ---: | --- |
-| bf16（grouped，默认） | grouped kernel（score + 组内 sort）982 µs + merge 95~132 µs | 1114~1125 µs | rows≥8，BLOCK_N=192 |
+| bf16（grouped，默认） | grouped kernel（score + 组内 sort）982 µs + merge 95~132 µs | 1093~1125 µs | rows≥8，BLOCK_N=192 |
 | bf16（旧路径，对照） | score 950 µs + topk 469 µs | 1419 µs | grouped 的收益来源 |
-| int8（旧路径） | score 925 µs + topk 451 µs | 1325 µs | 分组版对 int8 +7%，未启用 |
+| int8（旧路径） | score 925 µs + topk 451 µs | 1266~1325 µs | 旧路径；unroll 16 |
 
 小 batch 的另一种拆法（rows=32）：grouped kernel 106 µs + merge 7 µs = 113 µs，
-旧路径是 score 83 + topk 47 = 130 µs；rows≤48 还会按波次效率在 2/3 条组 lane
-之间选（rows=12/32 更快，53/64 固定 2）。
+旧路径是 score 83 + topk 47 = 130 µs；**48~79 行用 3 条组 lane**（56/64 实测
+−5~−6%），rows=32 和 128+ 用 2 条。
 
 > 2026-12-07 还试过把 merge 融进 grouped kernel（rows≥256，1 个 launch）：
 > 隔离 A/B 有 −3~−9%，但整轮 sweep 会间歇触发 aicore VEC fault，已移除。
@@ -99,12 +99,12 @@ grouped kernel 的瓶颈（msprof，rows=512，bf16，详见 `13` §10.2）：
 
 | # | 技术 | 一句话收益 | 文档 |
 | --- | --- | --- | --- |
-| 1 | BLOCK_N=页宽 192（dot N=192，不再补到 256） | bf16 **−9~−17%**；均值 0.896→**1.027** | `01_work_item_and_page_tiling.md` §7 |
+| 1 | BLOCK_N=页宽 192（dot N=192，不再补到 256） | bf16 **−9~−17%**；均值 0.896→**1.031** | `01_work_item_and_page_tiling.md` §7 |
 | 2 | 分组 score+select（cube 写乘积、vector 组内排序，2/3 条组 lane，手写同步 + v4 补丁） | rows=512 −18~−23% | `14_grouped_score_select.md` |
 | 3 | dot 的 M 只补到真实 head 数 | decode score int8 −12%、bf16 −3.4%；prefill 1.02×/1.08× | `04_dot_m_padding.md` |
 | 4 | 页对齐 tile（一页一次 dot；128→256→192 的演进） | score 约 1.7~1.9×（再叠加 §7 的 192） | `01_work_item_and_page_tiling.md` |
 | 5 | 行作为工作项 + 页 lane 划分（含小 batch cap 8、中档 3 条） | rows=1 −13~−16%，rows=32/53 −4.5~−5.1% | `02_parallel_shape.md` |
-| 6 | 流水参数（unroll / num_stages / lane） | op 级 1.03×（M 收窄后重扫） | `03_pipeline_and_launch_params.md` |
+| 6 | 流水参数（unroll / num_stages / lane；192 后 int8 unroll 16） | op 级 1.03×；int8 大档再 −5~10% | `03_pipeline_and_launch_params.md` |
 | 7 | K 的两种载入（内页去 mask / make_block_ptr） | 小池 −6~9%；192 后无 mask 不再多读 | `05_k_load_paths.md` |
 | 8 | int8 反量化尾巴（int32 relu、k_scale 外提） | int8 kernel 均值 0.582→0.703 | `06_int8_epilogue.md` |
 | 9 | 选择：分段排序 + 合并（grid 200/40、跳过空段、去 pad） | top-k −15.5%（grid），去 pad 小 batch −10% | `07_topk_segmerge.md` |

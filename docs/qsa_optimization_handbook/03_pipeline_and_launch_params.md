@@ -37,7 +37,9 @@ DMA/描述符数量"**。
 
 ```python
 _SCORE_UNROLL = 4              # bf16：4 仍然最好（8 会 +25%）
-_SCORE_UNROLL_INT8 = 8         # int8：tile 只有 32 KiB、epilogue 更重，8 才够
+_SCORE_UNROLL_INT8 = 16        # int8 rows>=32：BLOCK_N=192 之后重扫
+_SCORE_INT8_UNROLL16_ROWS = 32
+_SCORE_UNROLL_INT8_SMALL = 8   # int8 rows<32：16 在 8/16 行会 +9~10%
 _SCORE_NUM_STAGES = 1          # 显式给 1（默认 2 更慢）
 _SCORE_PAGE_LANES = 2          # bf16；int8 rows>=256 用 1（见 02）
 _SCORE_MID_LANES = 3           # bf16 且 cores<=rows<56（2026-12-07，见 02）
@@ -48,11 +50,18 @@ _SCORE_NUM_WARPS = 4           # 重扫 1/2/4/8：噪声级，不动
 launch 处：
 
 ```python
-_unroll = _SCORE_UNROLL_INT8 if is_int8 else _SCORE_UNROLL
+if is_int8:
+    _unroll = _SCORE_UNROLL_INT8 if rows >= _SCORE_INT8_UNROLL16_ROWS else _SCORE_UNROLL_INT8_SMALL
+else:
+    _unroll = _SCORE_UNROLL
 kernel[grid](..., UNROLL=_unroll, num_stages=_SCORE_NUM_STAGES, num_warps=_SCORE_NUM_WARPS)
 ```
 
 ## 4. 数据（score kernel 单测，3 轮交替中位数；op 级 4 轮）
+
+> 2026-12-07 BLOCK_N=192 之后 int8 重扫：rows=64/128/256/320/512 用 unroll 16
+> 再快 **2~10%**（越大的行越明显），但 rows=8/16 会 +9~10%，所以按 rows<32
+> 退回 8。bf16 的 unroll=4 不变（8 仍 +25%）。
 
 | dtype | rows | 旧 | 新 | 差 |
 | --- | ---: | --- | --- | ---: |

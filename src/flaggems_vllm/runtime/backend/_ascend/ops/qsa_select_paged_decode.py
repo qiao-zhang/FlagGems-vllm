@@ -122,7 +122,14 @@ _SCORE_UNROLL = 4
 # A/B at rows=128/512: bf16 unroll=4 keeps -3.6~-4.7% from num_stages=1, int8
 # unroll=8 + num_stages=1 is -5.6~-5.7%.  unroll=8 with the default num_stages
 # is +25% for bf16, so the two knobs must move together.
-_SCORE_UNROLL_INT8 = 8
+# int8 re-swept after BLOCK_N dropped from 256 to 192: 16 is now the best
+# unroll at rows 64/128/256/320/512 (-2..-5%); 8 stays the comment below for
+# the old 256-wide tile.
+_SCORE_UNROLL_INT8 = 16
+# Small int8 batches still prefer 8: rows 2/4/8/16 measured +9..10% at 16,
+# while rows>=32 is flat and the large shapes gain 2..5%.  Gate on rows.
+_SCORE_INT8_UNROLL16_ROWS = 32
+_SCORE_UNROLL_INT8_SMALL = 8
 # Explicit pipeline depth: the compiler default is 2, but after the M change
 # num_stages=1 is faster at every row count measured (1/8/32/53/64/128/512).
 _SCORE_NUM_STAGES = 1
@@ -245,18 +252,14 @@ def _grouped_min_rows() -> int:
 def _grouped_gsplit(rows: int, cores: int) -> int:
     """Group lanes per row for small batches.
 
-    Two lanes is the default.  At very small row counts a third lane can fill
-    the last wave better (rows=32: 96 tasks / 5 waves = 96% vs 64 / 4 = 80%),
-    which measured -7% at rows=12/24/32.  Keep the rule local to <=48 rows;
-    above that the shorter per-CTA pipeline no longer pays off.
+    Two lanes is the default.  After BLOCK_N dropped to 192 the sweet spot
+    moved: rows 48..79 want three lanes (rows=48/53/56/64 measured -2..-6%),
+    while rows<=32 and >=80 want two (rows=32 g3 +1.7%, rows=80 +1.1%,
+    rows=128 tie).  The old wave-efficiency rule picked three at 12/24/32;
+    that was tuned for the 256-wide tile and is now wrong.
     """
-    if rows <= 48:
-        t2 = rows * 2
-        t3 = rows * 3
-        eff2 = t2 / (cores * triton.cdiv(t2, cores))
-        eff3 = t3 / (cores * triton.cdiv(t3, cores))
-        if eff3 > eff2 + 1e-9:
-            return 3
+    if 48 <= rows < 80:
+        return 3
     return _GROUPED_GSPLIT
 
 
@@ -1559,6 +1562,14 @@ def qsa_select_paged_decode(
             else max(1, min(_SCORE_SMALL_GRID_CAP, cores // grid0))
         )
         grid = (grid0, grid1)
+        if is_int8:
+            unroll = (
+                _SCORE_UNROLL_INT8
+                if rows >= _SCORE_INT8_UNROLL16_ROWS
+                else _SCORE_UNROLL_INT8_SMALL
+            )
+        else:
+            unroll = _SCORE_UNROLL
         _qsa_mqa_paged_score_page_kernel[grid](
             q,
             k_cache,
@@ -1588,7 +1599,7 @@ def qsa_select_paged_decode(
             BLOCK_N=block_n,
             BLOCK_D=block_d,
             WITH_SCALE=is_int8,
-            UNROLL=_SCORE_UNROLL_INT8 if is_int8 else _SCORE_UNROLL,
+            UNROLL=unroll,
             INTERIOR_UNMASKED=interior_unmasked,
             num_warps=_SCORE_NUM_WARPS,
             num_stages=_SCORE_NUM_STAGES,
