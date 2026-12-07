@@ -8,6 +8,8 @@
 
 把"一个 (行, 128 列 tile) 一个工作项"改成"**一行一个工作项、页循环里一页一次 dot**"，
 把 BLOCK_N 从 128 提到 256（覆盖整页 192 列），score 阶段快了约 **1.7~1.9×**。
+2026-12-07 又发现 **N=192 的 dot 本身可用**，于是 BLOCK_N 直接用页宽 192，
+省掉 33% padding，bf16 再快 **9~17%**（§7）。
 
 ## 1. 优化前（`(row, tile)` 工作项，BLOCK_N=128）
 
@@ -74,9 +76,11 @@ def _qsa_mqa_paged_score_page_kernel(
 对应的 host 侧选择：
 
 ```python
-block_n = min(_SCORE_MAX_BLOCK_N, max(128, triton.next_power_of_2(k_cache.shape[1])))
-# page=192 → next_pow2=256，所以 BLOCK_N=256 ≥ PAGE，TILES_PER_PAGE=1
-tiles_per_page = triton.cdiv(k_cache.shape[1], block_n)
+page_size = k_cache.shape[1]
+block_n = page_size if page_size % 16 == 0 else triton.next_power_of_2(page_size)
+block_n = min(_SCORE_MAX_BLOCK_N, max(128, block_n))
+# page=192 → BLOCK_N=192（正好一页，0 padding），TILES_PER_PAGE=1
+tiles_per_page = triton.cdiv(page_size, block_n)
 ```
 
 ## 3. 为什么这样就快
@@ -86,16 +90,18 @@ tiles_per_page = triton.cdiv(k_cache.shape[1], block_n)
 | 一页一个 tile | dot 次数、页表读、flag/同步次数都 **减半** |
 | 页号是标量 | K 的地址 affine → 后端用一条 DMA 描述符（而不是 256 条 per-lane 地址） |
 | 行级元数据只读一次 | 一行 88 页只付一次 q/visible/page_table 的读 |
-| dot N=256 覆盖 192 列 | 25% padding（而 128 列 tile 是 50% padding） |
+| dot N=256 覆盖 192 列 | 25% padding（而 128 列 tile 是 50% padding）；§7 之后改成 N=192，0 padding |
 
 实测（910B4，rows=512，columns=16896）：score 从 ~4.6 ms 量级降到 ~1.9 ms（早期数据），
 后续再叠加其他优化后到现在的 ~1.1 ms。BLOCK_N 的 A/B 当时是 64/128/256 三档，
-256 最好——因为 256 是"≥192 的最小 2 的幂"。
+256 最好——但 2026-12-07 发现这是"补到 2 的幂"的误判：plain dot 支持 N=192，
+直接用页宽又快 9~17%（§7）。
 
 ## 4. 参考实现 / 对照
 
 - **厂商 AscendC**（`attention/lightning_indexer/arch22/..._service_cube_arch22.h`）：
-  它的 L1 里 K 是 `S2_BASIC_BLOCK=256` 列的 tile，dot 的 N 也是 256——和我们的选择一致。
+  它的 L1 里 K 是 `S2_BASIC_BLOCK=256` 列的 tile，dot 的 N 也是 256；我们
+  2026-12-07 之后改用 N=192（页宽），比它窄 25% 且没有 padding（§7）。
   差别是它会在 L1 里**跨页拼装**（`KeyNd2NzForPA`），我们一页一 tile；见
   `11_cann_ascendc_comparison.md`。
 - **我们的 prefill**（`qsa_select_paged_prefill.py`）：同样收在页对齐的 BLOCK_N=256，
@@ -114,10 +120,49 @@ tiles_per_page = triton.cdiv(k_cache.shape[1], block_n)
 
 ## 6. 适用边界与坑
 
-- 页大小不是 2 的幂（192）时，BLOCK_N 取 `next_pow2(PAGE)`；如果页大于 256，
-  `_SCORE_MAX_BLOCK_N=256` 会退回多 tile/页（`TILES_PER_PAGE>1`），此时
-  `INTERIOR_UNMASKED` 会自动关闭（见 `05`）。
+- 页大小不是 2 的幂（192）时，**优先直接用页宽**（16 对齐即可）；只有不满足
+  16 对齐才退回 `next_pow2(PAGE)`。如果页大于 256，`_SCORE_MAX_BLOCK_N=256`
+  会退回多 tile/页（`TILES_PER_PAGE>1`）。
 - `mask=offs_p[:, None] < PAGE_SIZE` 在 BLOCK_N=PAGE 时是常量掩码，编译器能折进描述符；
   但它仍然让"第 4 个 64 列"不被写入——mask 不能省。
 - 这一版之后，per-page 的**标量链**成了唯一瓶颈（AIC scalar 90%），
   后续所有优化都在和它打交道（`03`、`10`）。
+
+
+## 7. 2026-12-07 修正：BLOCK_N 直接用页宽 192（不再补到 256）
+
+**之前的误判**：`10.4` 的 TensorView 实验里，`tile=[2,192,128]`（N=384）编译失败，
+我们据此认为"dot 的 N 必须是 2 的幂"，于是把 192 页补到 256。但那次失败是
+**gather view** 的上下文；一个普通的 `tl.dot(q[4,128], k[192,128].T)` 在
+910B 上**可以编译且数值正确**（maxdiff 7.6e-6）。
+
+**新规则**：
+
+```python
+page_size = k_cache.shape[1]
+block_n = page_size if page_size % 16 == 0 else triton.next_power_of_2(page_size)
+block_n = min(_SCORE_MAX_BLOCK_N, max(128, block_n))
+```
+
+page=192 → BLOCK_N=192：K tile 从 `[256,128]`（64 KiB）降到 `[192,128]`（48 KiB），
+**MTE1/fixpipe 字节直接少 25%**，而且 logits/workspace 的列也不再需要 padding。
+
+**A/B（同进程，full op，3 轮取最小）**：
+
+| dtype | rows | BLOCK_N=256 | BLOCK_N=192 | 差 |
+| --- | ---: | ---: | ---: | ---: |
+| bf16 | 8 | 47.7 µs | 41.4 | **−13.2%** |
+| bf16 | 32 | 117.9 | 107.6 | **−8.8%** |
+| bf16 | 53 | 178.0 | 158.1 | **−11.2%** |
+| bf16 | 64 | 207.1 | 183.6 | **−11.3%** |
+| bf16 | 128 | 369.7 | 321.0 | **−13.2%** |
+| bf16 | 512/2712 | 1326.1 | 1116.5 | **−15.8%** |
+| bf16 | 512/512 | 1117.0 | 925.3 | **−17.2%** |
+| int8 | 8~512 | — | — | −0.3~−3.6% |
+
+benchmark（14 shape 均值）：bf16 **0.896 → 1.027**、int8 **0.974 → 0.976**；
+28 个 (shape,dtype) 合计 **0.935 → 1.002**。int8 收益小是因为它的 K 只有 1 字节，
+MTE1 本来就不是唯一瓶颈。
+
+**可泛化的教训**：一个"必须 2 的幂"的限制，可能只在某个操作形态（gather view）
+成立；换个形态（普通 dot）要重新验证，不要把它当成全局约束。

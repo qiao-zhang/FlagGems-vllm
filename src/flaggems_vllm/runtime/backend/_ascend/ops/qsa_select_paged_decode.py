@@ -1476,12 +1476,17 @@ def qsa_select_paged_decode(
             q.device,
             slack=sort_geom[0] if sort_geom is not None else 0,
         )
-        # One dot per page when a page fits a single BLOCK_N (page_size 192 ->
-        # BLOCK_N 256); wider pages keep the tile loop inside the page body.
-        block_n = min(
-            _SCORE_MAX_BLOCK_N,
-            max(128, triton.next_power_of_2(k_cache.shape[1])),
+        # One dot per page: use the page width itself as BLOCK_N instead of
+        # rounding up to a power of two.  The old 256-wide tile read 64 dead
+        # rows per 192-column page (33% extra MTE1/fixpipe bytes); a plain
+        # tl.dot accepts N=192 (verified against torch), so 192 pays off
+        # 9-17% on bf16.  Pages whose width is not 16-aligned keep the pow2
+        # form; wider pages still tile inside the page body.
+        page_size = k_cache.shape[1]
+        block_n = (
+            page_size if page_size % 16 == 0 else triton.next_power_of_2(page_size)
         )
+        block_n = min(_SCORE_MAX_BLOCK_N, max(128, block_n))
         tiles_per_page = triton.cdiv(k_cache.shape[1], block_n)
         # The unmasked interior tile reads BLOCK_N rows from the page base.
         # That is only provably in-bounds for a contiguous cache where the

@@ -8,8 +8,10 @@
 ## 0. 一句话
 
 K tile 的载入有两种写法：**带边界 mask**（安全、每行要一条 mask 比较）和
-**单描述符无 mask**（快，但会多读 64 行）。选哪个取决于 K 池会不会被重复读——
-小池子（页数少、被反复读）用无 mask，大池子用带 mask。
+**单描述符无 mask**（快）。BLOCK_N=256 时无 mask 会多读 64 行（33%），选哪个
+取决于 K 池会不会被重复读——小池子用无 mask，大池子用带 mask。
+**2026-12-07 之后 BLOCK_N=192 正好等于页宽，无 mask 不再多读，这个取舍对
+page=192 变成中性**（见 §4 注）。
 
 ## 1. 优化前（只有带 mask 的写法）
 
@@ -19,7 +21,8 @@ k_ptrs = k_cache_ptr + safe_page * stride_cache_block \
 keys = tl.load(k_ptrs, mask=offs_p[:, None] < PAGE_SIZE, other=0.0)   # 每行一个 mask
 ```
 
-`mask=offs_p < PAGE_SIZE` 在 BLOCK_N=256、PAGE=192 时意味着"读 256 行、只要前 192 行"。
+`mask=offs_p < PAGE_SIZE` 在 BLOCK_N=256、PAGE=192 时意味着"读 256 行、只要前
+192 行"；BLOCK_N=192 时 mask 变成全真，读的正好是整页。
 后端要按边界检查生成 DMA（或者退化成 per-lane），比"整块搬 256 行"贵。
 
 ## 2. 机会：多读 33% 字节，换一条干净的 DMA
@@ -35,6 +38,10 @@ keys = tl.load(k_ptrs)          # 多读 64/192 = 33% 的字节
 - 省掉边界检查 / mask；
 - **只有当这 33% 能命中缓存时才划算**——页池小（2712 页 × 48 KB ≈ 130 MB，
   会被反复读）时，多读的部分大概率在 L2 里；池子很大（每页只读一次）时就是纯多读。
+
+> 下面的表是 **BLOCK_N=256** 的历史数据。2026-12-07 改用 BLOCK_N=192 后，
+> 无 mask 与带 mask 都只读 192 行，8192/16384 页实测持平（±0.3%），这个
+> 阈值对 page=192 不再有性能意义，保留是为了小页/多 tile 的形状。
 
 实测（bf16，rows=512，page=192，BLOCK_N=256）：
 
@@ -94,7 +101,7 @@ affine 且 mask 是常量，描述符构造的收益抵不过开销。
 | --- | --- | --- |
 | 地址 | 页 + 页内偏移，天然 affine | 每 chunk 行不同、页表在 kernel 里 |
 | mask | 常量（`offs_p < PAGE`） | 行尾/页尾都要判 |
-| 无 mask 的代价 | 多读 33% 字节 | 同上，但 prefill 的 K 复用更高 |
+| 无 mask 的代价 | BLOCK_N=256 时多读 33%；BLOCK_N=192 时为 0 | 同上，但 prefill 的 K 复用更高 |
 | 结论 | 小池 +7%，大池 −4% | `make_block_ptr` 稳定 −8~9% |
 
 ## 5. 可泛化的思想
@@ -112,6 +119,8 @@ affine 且 mask 是常量，描述符构造的收益抵不过开销。
 
 - 无 mask 路径要求 `k_cache.is_contiguous()`（否则"下一页"不邻接）且 `tiles_per_page==1`；
   多 tile/页时页内偏移会越界。
+- BLOCK_N=192（=页宽）时无 mask 不多读任何字节，但**仍要求 contiguous + 一页一 tile**；
+  最后一页的 mask 也变成全真，边界检查开销可以忽略。
 - 最后一页必须回退到带 mask（`clamped_page > num_pages - PAGE_SPAN`），否则读越界。
 - int8 曾因为 tile 只有 32 KiB、epilogue 更重而被排除在无 mask 路径之外（早期实测
   强开 +105 µs）。**这条结论在 2026-12-05 重测时反转**：decode 的 dot M 收到真实

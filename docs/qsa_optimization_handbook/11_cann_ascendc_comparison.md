@@ -61,6 +61,10 @@ virTopK = isSparseCountOver2K ? sparseCount : BASE_TOPK;
 所以"厂商靠 M=128 打包赢我们"这个说法对 decode 不成立；
 int8 的 mac 差 3.3 倍是 vllm-ascend 把 quant 版 q 补到 **64 head** 造成的。
 
+> 2026-12-07：我们发现 plain `tl.dot` 支持 N=192，于是把 decode 的 tile 改成
+> **N=192（正好一页）**，比 CANN 的 256 窄 25% 且没有 padding，bf16 再快 9~17%
+> （`01` §7）。这条对照表里的 N=256 是改动前的状态。
+
 ### 3.3 差距在哪
 
 | 指标（rows=512） | CANN bf16 | 我们 bf16 | CANN int8 | 我们 int8 |
