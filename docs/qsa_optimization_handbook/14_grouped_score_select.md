@@ -20,8 +20,13 @@
 
 **2026-12-07 的第二刀（§5.5）：每组一个 CTA 变成"每行两条组 lane"**
 （`GSPLIT=2`），并把分组阈值从 56 行降到 8 行。同进程 A/B：rows=32 **−15.4%**、
-53 −17.7%、64 −13.1%、128 −5~7%；benchmark bf16 均值 **0.841 → 0.894**，
-512 行仍 ~0.85（score 已贴 MTE1 roofline，见 §5.4）。
+53 −17.7%、64 −13.1%、128 −5~7%；benchmark bf16 均值 **0.841 → 0.894**。
+
+**同日的第三刀（§5.6）：把 merge 融进 grouped kernel**（rows≥256）。此时
+`GSPLIT=1`（一行全在一个 CTA），组循环结束后直接两级归并 + unpack，**不再启动
+第二个 kernel**。同进程 A/B：256/2712 −3.1%、320 −7.6%、512/2712 −5.9%、
+256/512 −7.8%、512/512 **−9.4%**，选择逐行相同；bf16 均值 **0.894 → 0.901**
+（benchmark 有小档漂移，A/B 才是信号）。
 
 ## 1. 机会：每页握手 + 独立 topk
 
@@ -67,6 +72,12 @@ CTA 0 负责组 0/2/4/6/8，CTA 1 负责组 1/3/5/7。每个 `(row, group)` 的 
 这样小 batch 的 CTA 数翻倍（rows=32：20×2=40 个），每个 CTA 的组数从 9 降到 4~5，
 关键路径更短，实测 rows=32/53/64 各快 15~18%（§5.5）。组 lane 只用于手写同步版：
 auto-sync 回退版所有组共用一个 slot，必须 `GSPLIT=1`。
+
+**融合 merge**：rows≥256 时反而用 `GSPLIT=1`（2 条组 lane 在这些行数已经中性），
+让一行 9 组全在一个 CTA 里。组循环结束后，同一个 CTA 直接对这 9 个 proposal
+做两级归并和 `unpack_sort`，写完最终 512 个索引才结束——**整个 decode 只剩 1 个
+kernel launch**。merge 的输入用普通 `tl.load` 张量（不是 TLE 的 UB buffer），
+所以不会触发 `dot + dsa.alloc(UB)` 的 `Unknown PIPE`（`12.1`）。
 
 cube 侧的核心（`_qsa_grouped_score_select_kernel`，节选）：
 
@@ -152,9 +163,10 @@ finally:
 | 排序宽度 `SEG` | 2048 | `sort_1d_pack` 的 pow2 宽度 |
 | 每组页数 `GP` | 10 | `SEG // 192`，1920 列 |
 | 组数 `groups` | 9 | `ceil(16896/1920)`，只接受 8~9 |
-| 组 lane `GSPLIT` | 2 | 手写同步；auto-sync 回退必须是 1 |
+| 组 lane `GSPLIT` | 2（rows≥256 时 1） | 手写同步；融合 merge 需要一行全在一个 CTA |
 | proposal 槽 `slots` | 11 | 9 组 + 2 个 SA |
 | workspace（rows=512） | **~72 MiB** | `512×9×4×2048×2 B` |
+| 融合 merge 的 UB | ~24 KiB | 4 路输入 `[4,1024]` + 输出 + unpack |
 
 "组数 ≤8、每组 4096 宽"看起来更省 merge，但会直接撞 UB：
 
@@ -282,6 +294,37 @@ benchmark（同一次运行）：bf16 均值 **0.841 → 0.894**；int8 不走�
 > 8 组形状（`groups=8`）的 merge 在这次改动前是错的：`l_rest` 把第 8 组当成
 > 第三路重复计入。阈值降到 8 后测试立刻抓到（capture 0.674），修复见 §4。
 
+### 5.6 merge 融进 grouped kernel（2026-12-07）
+
+rows≥256 时 `GSPLIT=1`、`FUSE_MERGE=True`：组循环结束后，`_merge_row_props`
+在同一个 CTA 里完成
+
+```
+4 路（组 0-3）→ SA1
+4 路（组 4-7）→ SA2
+SA1 + SA2 + 组 8 → 最终 512 → unpack_sort → 写 block_indices
+```
+
+merge 的 4 路输入用 `tl.reshape(tl.load(...), [4*2*TOPK])`（普通张量），
+而不是 `tle.dsa.alloc(UB)` + `dsa.copy`——后者与 `tl.dot` 同 kernel 会触发
+`Unknown PIPE`（`12.1`）。同进程 A/B（3 轮取最小，选择逐行相同）：
+
+| rows | 池 | 单独 merge kernel | 融合进 grouped | 差 |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 2712 | 674.7 µs | 653.8 | −3.1% |
+| 320 | 2712 | 833.5 | 770.4 | **−7.6%** |
+| 512 | 2712 | 1328.3 | 1250.2 | **−5.9%** |
+| 256 | 512 | 572.0 | 527.2 | **−7.8%** |
+| 512 | 512 | 1149.0 | 1040.6 | **−9.4%** |
+
+为什么阈值停在 256：更小的行数用 `GSPLIT=1` 会丢掉组 lane 的收益。实测
+128 行融合只再快 2.2%、192 行 −6.8%，但 64 行反而 +4.9%、24 行 +23%——
+小 batch 的 merge 省不回 gsplit=2 的损失，所以只在 256 以上启用。
+
+benchmark（同一次运行）：bf16 均值 **0.894 → 0.901**；256/512 0.946、
+512/512 **0.998**、320 0.909、512/2712 0.895。小档因跑间漂移有 ±4~6% 的波动，
+以 A/B 为准。
+
 ## 6. int8 为什么不启用
 
 int8 的分组版本实现了、结果也精确（capture 1.000000、512/512 与旧路径一致），
@@ -313,13 +356,19 @@ _qsa_mqa_paged_score_page_kernel[grid](...)
 _select_topk(logits, visible, out, ...)
 ```
 
-分组路径（bf16、rows≥56、几何合适）：
+分组路径（bf16、rows≥8、几何合适）：
 
 ```python
-# 1 个 kernel：逐页 dot → relu 乘积写 GM；组边界 vector 求和 + sort
-_qsa_grouped_score_select_kernel[(min(rows, cores),)](... MANUAL_SYNC=True ...)
-# 1 个 merge kernel：9 路 → 两段 → 512 索引
-_qsa_grouped_merge_kernel[(200,)](...)
+fuse_merge = manual and rows >= 256          # 一行全在一个 CTA
+gsplit = 1 if fuse_merge else 2              # 否则两条组 lane
+# rows>=256：dot → 组内 sort → 两级 merge → unpack，全在这一个 kernel 里
+_qsa_grouped_score_select_kernel[(min(rows, cores), gsplit)](
+    ..., MANUAL_SYNC=True, GSPLIT=gsplit, FUSE_MERGE=fuse_merge, ...
+)
+if fuse_merge:
+    return                                   # 不再启动 merge kernel
+# rows 8..255：1 个 merge kernel 收尾 9 路 → 两段 → 512 索引
+_qsa_grouped_merge_kernel[(merge_grid,)](...)
 ```
 
 判定在 host（`_grouped_geometry`）：`not is_int8`、cache contiguous、一页一 tile、
@@ -342,6 +391,9 @@ _qsa_grouped_merge_kernel[(200,)](...)
 - **波次量化**：CTA 数不是越多越好，要看 `tasks / (cores × ceil(tasks/cores))`。
   rows=32 用 2 条 lane 是 64/80=80%，用 3 条是 96/100=96%——这是 3 条在 32 行
   快 7% 的原因；但 53 行时 3 条只有 3 组/CTA，流水太短，反而不如 2 条；
+- **能在一个 CTA 里做完的后处理就搬进主 kernel**：merge 只依赖本行的 9 个
+  proposal，row 全在一个 CTA 时没必要再起一个 launch；省掉的不只是 launch，
+  还有 merge 与其它 CTA 打分的重叠机会；
 - **多留一条回退路**：编译器补丁失败、几何不支持、int8 都回旧路径，功能不受影响。
 
 ## 9. 边界与坑
@@ -361,6 +413,12 @@ _qsa_grouped_merge_kernel[(200,)](...)
 - **组 lane 的 event id 必须是常量**：组循环保持 `tl.static_range`，只用
   `if g % GSPLIT == program_id(1)` 选组。改成 `tl.range(pid1, GROUPS, GSPLIT)`
   会把 `1+g` 变成运行时值，selection 捕获掉到 0.674。
+- **融合 merge 只在 rows≥256 且手写同步时启用**：更小的行数 gsplit=1 会丢掉
+  组 lane 的收益；auto-sync 回退版共用一个 workspace slot，也不能融合。
+- **融合 merge 的 `N_REST` 要从 host 传 constexpr**：kernel 里不能直接引用模块级
+  `_GROUPED_MIN_GROUPS`（Triton 只允许 constexpr 全局），否则编译报
+  `Cannot access global variable ... from within @jit'ed function`。这个错误现在会
+  带上异常消息写进 warning，方便定位。
 - **v4 补丁是进程级开关**：编译失败一次就永久走 auto-sync（`_GROUPED_MANUAL_OK`），
   不会每个 shape 重试。
 - **不能与 `dsa.alloc(UB)` 混用**：分组路径的中间结果是 GM + 普通张量；一旦改成
@@ -369,7 +427,7 @@ _qsa_grouped_merge_kernel[(200,)](...)
 ## 10. 复现
 
 ```shell
-# 功能（decode 141 passed / 13 skipped）
+# 功能（decode 142 passed / 13 skipped）
 ASCEND_RT_VISIBLE_DEVICES=0 pytest -q tests/test_qsa_select_paged_decode.py
 
 # 关掉手写同步 → auto-sync（A/B）
@@ -393,5 +451,7 @@ msprof op --application="python docs/qsa_tutorials/assets/qsa_decode_profile.py 
 | `FLAGGEMS_ASCEND_QSA_TOPK=persistent` | topk 强制走 `persistent_topk` |
 | `_GROUPED_FUSED_MERGE=False` | merge 回两 kernel 形态（A/B） |
 | `_GROUPED_GSPLIT=1` | 关组 lane（A/B / 调试） |
+| `_GROUPED_FUSE_MERGE=False` | 关融合 merge（A/B） |
+| `_GROUPED_FUSE_MIN_ROWS=256` | 融合 merge 的行数门槛 |
 | `_GROUPED_SYNC_MIN_ROWS=56` | 回到旧的 56 行门槛（A/B） |
 | `_GROUPED_ENABLED=False` | 整体关分组（回逐页 score+segsort） |
