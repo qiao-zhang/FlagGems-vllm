@@ -70,6 +70,43 @@ fixpipe/UB 往返、mask）占了大头。`GROUP_ROWS=32` 会 Cbuf overflow（19
 > bf16 大多数 case **−17~−33%**，int8 **−9~−26%**；官方 benchmark 均值
 > **bf16 1.289、int8 1.445**。grouped 路径（16×64 token）也一并受益（−25~−33%）。
 
+### 2026-12-07：dql=1 的宽 bf16 chunk 直接复用 decode grouped
+
+prefill 的 dql=1 宽 chunk 其实就是 decode 的工作负载：一行一个请求、一份页表、
+columns=16896（9 组）。此前它走 row-parallel score + 独立 top-k；现在满足
+
+```python
+max_query_len == 1 and q.dtype == bf16 and k == 512
+and width >= 15360 and rows >= 8 and q.shape[1] <= 16
+and page_table.shape[0] == rows and page_table.dtype == int32
+and capacity <= 17280
+```
+
+时，按 chunk 直接调用 `qsa_select_paged_decode`（内部的 grouped score+select），
+把 top-k 藏进 score，省掉 prefill 的独立选择阶段。异常自动回退到 prefill
+原路径（`_QSA_REUSE_DECODE` 可关）。
+
+官方 prefill benchmark（18 case）：
+
+| dtype | 复用前 | 复用后 |
+| --- | ---: | ---: |
+| bf16 | 1.289 | **1.360** |
+| int8 | 1.445 | 1.418（不走复用，漂移） |
+
+最弱的几个 case 提升最大：
+
+| case | 复用前 | 复用后 |
+| --- | ---: | ---: |
+| 64×16896 | 0.961 | **1.179** |
+| 128×16896 | 0.889 | **1.147** |
+| 256×16896 | 0.897 | **1.127** |
+| 512×16896 | 0.845 | **1.059** |
+| 8×16896 | 1.485 | **1.804** |
+
+正确性：46 个 prefill 数值测试通过；与 fp32 参考的 score capture 最低
+0.999992（差异只是近阈值 tie-break），优于测试的 0.999 门槛。int8 不走
+grouped（decode grouped 只支持 bf16），所以 int8 的宽 case 仍是 top-k 串行。
+
 ## 4. 参考实现 / 对照
 
 - **CANN AscendC**：`s1BaseSize = 8`（k≤2048 时）、`mBaseSize = s1BaseSize × gSize = 32`，

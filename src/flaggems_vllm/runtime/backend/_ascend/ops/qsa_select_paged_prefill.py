@@ -52,6 +52,8 @@ _QSA_SEGSORT_ROWS = 64
 # 512x16896 563->453 us, 128x8192 68->62 us, 512x8192 243->213 us.
 _QSA_SEGSORT_BYTES = 96 * 1024 * 1024  # props scratch: rows*slots*2k*4
 _QSA_SEGSORT_DIRECT = True
+# Reuse the decode grouped score+select for dql=1 wide bf16 chunks.
+_QSA_REUSE_DECODE = True
 
 
 def _qsa_can_direct(rows: int, width: int, k: int) -> bool:
@@ -895,6 +897,48 @@ def qsa_select_paged_prefill(
     # Keep one persistent_topk call inside a single radix batch (see
     # _TOPK_WS_BYTES_PER_ROW); larger batches just make more chunks.
     chunk_rows = min(chunk_rows, max(1, _TOPK_WS_MAX_BYTES // _TOPK_WS_BYTES_PER_ROW))
+    # dql=1 wide bf16 chunks are exactly the decode workload (one request per
+    # row, 8-9 groups).  Reuse the decode grouped score+select: it hides the
+    # top-k in the score and measured -21..-23% on 128/256/512 x 16896.
+    reuse_decode = (
+        _QSA_REUSE_DECODE
+        and max_query_len == 1
+        and q.dtype == torch.bfloat16
+        and k == 512
+        and width >= 15360
+        and rows >= 8
+        and q.shape[1] <= 16
+        and page_table.shape[0] == rows
+        and page_table.dtype == torch.int32
+        and page_table.shape[1] * k_cache.shape[1] <= 17280
+        and q.is_contiguous()
+        and k_cache.is_contiguous()
+    )
+    if reuse_decode:
+        try:
+            from flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode import (
+                qsa_select_paged_decode as _decode_op,
+            )
+
+            for first in range(0, rows, chunk_rows):
+                count = min(chunk_rows, rows - first)
+                _decode_op(
+                    q[first : first + count],
+                    k_cache,
+                    page_table[first : first + count],
+                    visible_blocks[first : first + count],
+                    token_topk,
+                    compress_ratio,
+                    1,
+                    block_indices[first : first + count],
+                )
+            return
+        except Exception as exc:  # noqa: BLE001 - fall back to the prefill path
+            warnings.warn(
+                "[flaggems_vllm] QSA prefill decode-grouped reuse failed "
+                f"({type(exc).__name__}: {exc}); using the prefill score path",
+                stacklevel=2,
+            )
     # Packed queries with exactly one row per request: owner(row) == row, so
     # the owners kernel and its buffer are skipped entirely.
     identity_owners = max_query_len == 1 and page_table.shape[0] == rows

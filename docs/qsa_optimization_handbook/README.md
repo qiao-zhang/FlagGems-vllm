@@ -42,8 +42,8 @@ score[row, c] = ( Σ_h relu( q[row,h] · k[c] ) * w[h] ) / sqrt(D)
 14 个 benchmark shape（kernel 模式、算术平均）：**bf16 1.031、int8 1.003**；
 28 个 (shape, dtype) 合在一起 **1.017**（几何 0.986、中位 0.939、延迟加权 0.909）。
 最终依赖是 **PR 版 `persistent_topk` + 我们的 grid 200/40 patch**（correctness
-代码不动）。prefill 也把 BLOCK_N 改到 192，18-case 均值 **bf16 1.289 /
-int8 1.445**（见 `08`）。同一 commit 未改动的形状也会有 ±5~12% 的漂移，
+代码不动）。prefill 也把 BLOCK_N 改到 192，并对 dql=1 的宽 bf16 chunk 复用 decode
+的 grouped score+select：18-case 均值 **bf16 1.360 / int8 1.418**（见 `08`）。同一 commit 未改动的形状也会有 ±5~12% 的漂移，
 **绝对均值只作趋势，结论一律以同进程 A/B 为准**（纪律见 §6）。
 逐形状的数字与路由见 `13_decode_gap_to_095.md` §11。
 
