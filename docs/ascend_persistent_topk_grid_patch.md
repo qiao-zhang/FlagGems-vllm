@@ -1,7 +1,5 @@
 # persistent_topk：把 decode 的 grid 调优反哺到 fix/ascend-persistent-topk-correctness
 
-> **2026-12-07 注**：本补丁最终**未应用**。仓库现在使用 PR 原版
-> （`_PSEGMERGE_GRID=40`，不做额外修改）。以下内容保留作实验记录。
 
 > 面向分支：`YangLong114514/FlagGems-vllm`，`fix/ascend-persistent-topk-correctness`
 > （commit `6e5d3ec5 [Ascend] Fix persistent_topk sort and merge correctness`）。

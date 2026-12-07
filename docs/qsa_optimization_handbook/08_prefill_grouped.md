@@ -6,7 +6,7 @@
 ## 0. 一句话
 
 Prefill 里一个请求的多行 query **共享同一份 K 页表**，所以一页 K 可以只搬一次、
-服务 16 行；每行 4 个 head 各做一次 `[16,128] × [128,256]` 的 dot，
+服务 16 行；每行 4 个 head 各做一次 `[16,128] × [128,192]` 的 dot，
 16 行正好填满一个 cube fragment。kernel 均值 **1.15~1.23×**。
 
 ## 1. 优化前（逐行打分）
@@ -35,7 +35,7 @@ q1 = ...; q2 = ...; q3 = ...
 for tile in ...:
     keys = load page                              # 一页只搬一次
     kt = tl.trans(keys)                           # 转置也只做一次
-    p0 = tl.dot(q0, kt)                           # [16, 256] ← 16 行 × 1 个 head
+    p0 = tl.dot(q0, kt)                           # [16, 192] ← 16 行 × 1 个 head
     p1 = tl.dot(q1, kt)
     p2 = tl.dot(q2, kt)
     p3 = tl.dot(q3, kt)
@@ -61,8 +61,14 @@ for tile in ...:
 | int8 各档 | — | — | 1.16~1.19× |
 
 为什么不是 4×（K 流量降 16×、dot 降 4×）：**每页的固定开销**（页表读、trans、
-fixpipe/UB 往返、mask）占了大头，而且 `BLOCK_N=256 > PAGE=192` 让每个 dot 有
-25% 的列是死的。`GROUP_ROWS=32` 会 Cbuf overflow（192 KiB 放不下），16 是上限。
+fixpipe/UB 往返、mask）占了大头。`GROUP_ROWS=32` 会 Cbuf overflow（192 KiB 放不下），
+16 是上限。
+
+> **2026-12-07：BLOCK_N 从 256 改到页宽 192**（decode 的 `01` §7 同款）。
+> 之前 `BLOCK_N=256 > PAGE=192`，每个 dot 有 25% 的列是死的；改成 192 后
+> K tile 48 KiB、没有 padding。同进程 18-case A/B（256→192）：
+> bf16 大多数 case **−17~−33%**，int8 **−9~−26%**；官方 benchmark 均值
+> **bf16 1.289、int8 1.445**。grouped 路径（16×64 token）也一并受益（−25~−33%）。
 
 ## 4. 参考实现 / 对照
 
@@ -90,7 +96,7 @@ fixpipe/UB 往返、mask）占了大头，而且 `BLOCK_N=256 > PAGE=192` 让每
 
 ## 7. 边界与坑
 
-- 只在 `HEADS==4`、`BLOCK_N==256`、单 chunk、`max_query_len>=16` 时启用；
+- 只在 `HEADS==4`、`BLOCK_N==192`（页宽）、单 chunk、`max_query_len>=16` 时启用；
   `VLLM_QSA_NO_GROUP=1` 可强制回逐行路径做 A/B。
 - 组内 visible 取 `vmax`，多读的页只多搬不写，代价可接受；但如果 visible 差异
   极大（比如组内一个 8k 一个 16k），要评估是否值得拆组。

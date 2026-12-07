@@ -42,10 +42,10 @@ sort32+MrgSort 族）是唯一能把 512 个索引"稠密"产出的路径。
 k=512 时 UB 只要 `4*512*2 + 1024*4 + 4*512*2 = 12288` floats（48 KB）。
 （k=2048 的另一档 `S4096_K1_128_K2048` 要 144 KB，是另一条路线，见 §5。）
 
-> **2026-12-07 最终状态**：仓库改用上游 PR 原版 `persistent_topk`
-> （`_PSEGMERGE_GRID=40`，不做我们的 grid patch）。下面的 40→200 数据和实现
-> 保留作实验记录；decode/prefill 的热路径已走共享 seg-sort，所以 benchmark
-> 不受影响（±1% 漂移），但 8 段 / k>1024 的回退是 PR 版修复后的正确实现。
+> **2026-12-07 最终状态**：按需求重新应用了 grid patch，`persistent_topk`
+> 保持 PR 版实现 + **grid 200/40**（不修改 PR 的 correctness 代码）。decode/
+> prefill 的热路径走共享 seg-sort，所以端到端 benchmark 基本不变（±1% 漂移）；
+> 8 段 / k>1024 的回退仍使用 PR 的正确实现，测试全绿。
 
 ## 3. 优化 A：持久化 grid 40 → 200
 

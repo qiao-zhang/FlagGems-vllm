@@ -1185,7 +1185,8 @@ def test_ascend_prefill_generic_block_n(monkeypatch, int8):
     args, capacity = ascend_make_inputs((4608, 4096), int8=int8, seed=23)
     compressed = math.ceil(args[9] / args[6])
     width = min(args[2].shape[1] * args[1].shape[1], math.ceil(compressed / 64) * 64)
-    assert module._score_block_n(args[0], args[1], args[2], width) == 256
+    # The wide tile is the page width (192), not the old 256 padding.
+    assert module._score_block_n(args[0], args[1], args[2], width) == 192
     monkeypatch.setattr(module, "_is_910b", lambda *_: False)
     assert module._score_block_n(args[0], args[1], args[2], width) == 32
     assert op(*args) is None

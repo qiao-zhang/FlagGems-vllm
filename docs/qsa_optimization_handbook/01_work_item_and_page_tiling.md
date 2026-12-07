@@ -104,8 +104,8 @@ tiles_per_page = triton.cdiv(page_size, block_n)
   2026-12-07 之后改用 N=192（页宽），比它窄 25% 且没有 padding（§7）。
   差别是它会在 L1 里**跨页拼装**（`KeyNd2NzForPA`），我们一页一 tile；见
   `11_cann_ascendc_comparison.md`。
-- **我们的 prefill**（`qsa_select_paged_prefill.py`）：同样收在页对齐的 BLOCK_N=256，
-  prefill 里还加了 `make_block_ptr`（见 `05`）。
+- **我们的 prefill**（`qsa_select_paged_prefill.py`）：2026-12-07 也改成页宽
+  **BLOCK_N=192**（同样去掉 25% padding），并保留 `make_block_ptr`（见 `05`）。
 
 ## 5. 可泛化的思想
 
