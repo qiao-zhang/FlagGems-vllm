@@ -33,7 +33,7 @@ prefill rows=1 −38 µs、rows=8 −34 µs。固定 shape 的 operator benchmar
 ## 2. top-k 路由：现在是"三条路 + 回退"，不是一个行数阈值
 
 ```python
-# 1) bf16 大档：选择融进 score kernel（见 14）
+# 1) bf16（rows>=8，几何合适）：选择融进 score kernel（见 14）
 if _grouped_geometry(...) is not None:
     _run_grouped_score_select(...)          # grouped + 1 个 fused merge
     return

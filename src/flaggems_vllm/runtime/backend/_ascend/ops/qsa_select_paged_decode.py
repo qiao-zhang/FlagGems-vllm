@@ -164,13 +164,14 @@ _SCORE_MID_LANES = 3
 # section 10.12.
 #
 # Group geometry: GP pages per group with GP*PAGE_SIZE <= SEG (the pow2 sort
-# width), so a group is never split across programs (the grouped path runs
-# one page lane per row).  The shared merge kernel is exact only up to 7
-# ways and a one-kernel three-level merge faults, so 8..9 groups go through
-# the two-stage pair/final merge below.
+# width), so a group is never split across programs.  The shared merge kernel
+# is exact only up to 7 ways and a one-kernel three-level merge faults, so 8..9
+# groups go through the fused pair/final merge below.
 _GROUPED_SEG = 2048
 _GROUPED_MIN_ROWS = 256  # auto-sync path: the sort stays on the critical path
-_GROUPED_SYNC_MIN_ROWS = 56  # hand-synced path: the in-group sort overlaps
+# Hand-synced path: the in-group sort overlaps the next group's dots, so even
+# 8-row batches win once the row is split into two group lanes.
+_GROUPED_SYNC_MIN_ROWS = 8
 _GROUPED_MIN_GROUPS = 8
 _GROUPED_MAX_GROUPS = 9
 _GROUPED_TOPK = 512
@@ -184,6 +185,12 @@ _GROUPED_COMPILE_OPTS = {}
 # One-kernel merge (pairs + final) is the default; set False to fall back to
 # the two-kernel form (kept for A/B and as a safety valve).
 _GROUPED_FUSED_MERGE = True
+# Group lanes per row: each program owns a subset of the row's 9 groups, so the
+# row is split across GSPLIT CTAs.  Two lanes measured -5..-23% from rows=8 to
+# 255 and neutral above (the workspace slot is per (row, group), so the split is
+# safe for the hand-synced path; the auto-sync fallback reuses one slot per row
+# and must stay at one lane).
+_GROUPED_GSPLIT = 2
 _GROUPED_ENABLED = tle is not None and _TLE_IMPORT_OK
 # Opt-in cross-core pipeline: hand-written sync_block + per-group workspace
 # slots.  It needs the bytecode-v4 workaround (CANN 9.2.1's bishengir-opt
@@ -780,6 +787,7 @@ def _qsa_grouped_score_select_kernel(
     SORT_IMPL: tl.constexpr,
     MANUAL_SYNC: tl.constexpr = False,
     WS_SLOTS: tl.constexpr = 1,
+    GSPLIT: tl.constexpr = 1,
 ) -> None:
     """Score + grouped select in one kernel (bf16).
 
@@ -815,98 +823,102 @@ def _qsa_grouped_score_select_kernel(
             vis = tl.minimum(visible, columns)
             n_pages = tl.cdiv(vis, PAGE_SIZE)
             for g in tl.static_range(0, GROUPS):
-                p0 = g * GP
-                n_here = tl.minimum(GP, n_pages - p0)
-                if n_here > 0:
-                    for i in tl.range(0, n_here, loop_unroll_factor=UNROLL):
-                        page = p0 + i
-                        physical_page = tl.load(
-                            page_table_ptr + request * stride_table_req + page
-                        )
-                        clamped_page = tl.minimum(
-                            tl.maximum(physical_page, 0), num_pages - 1
-                        )
-                        safe_page = clamped_page.to(tl.int64)
-                        k_ptrs = (
-                            k_cache_ptr
-                            + safe_page * stride_cache_block
-                            + offs[:, None] * stride_cache_token
-                            + dims[None, :]
-                        )
-                        if INTERIOR_UNMASKED:
-                            if clamped_page <= num_pages - PAGE_SPAN:
-                                keys = tl.load(k_ptrs)
+                # Keep g constexpr so the sync_block event id (1 + g) is a
+                # compile-time constant; GSPLIT only decides which CTAs run it.
+                if g % GSPLIT == tl.program_id(1):
+                    p0 = g * GP
+                    n_here = tl.minimum(GP, n_pages - p0)
+                    if n_here > 0:
+                        for i in tl.range(0, n_here, loop_unroll_factor=UNROLL):
+                            page = p0 + i
+                            physical_page = tl.load(
+                                page_table_ptr + request * stride_table_req + page
+                            )
+                            clamped_page = tl.minimum(
+                                tl.maximum(physical_page, 0), num_pages - 1
+                            )
+                            safe_page = clamped_page.to(tl.int64)
+                            k_ptrs = (
+                                k_cache_ptr
+                                + safe_page * stride_cache_block
+                                + offs[:, None] * stride_cache_token
+                                + dims[None, :]
+                            )
+                            if INTERIOR_UNMASKED:
+                                if clamped_page <= num_pages - PAGE_SPAN:
+                                    keys = tl.load(k_ptrs)
+                                else:
+                                    keys = tl.load(
+                                        k_ptrs,
+                                        mask=offs[:, None] < PAGE_SIZE,
+                                        other=0.0,
+                                    )
                             else:
                                 keys = tl.load(
                                     k_ptrs,
                                     mask=offs[:, None] < PAGE_SIZE,
                                     other=0.0,
                                 )
-                        else:
-                            keys = tl.load(
-                                k_ptrs,
-                                mask=offs[:, None] < PAGE_SIZE,
-                                other=0.0,
+                            prod = libdevice.relu(
+                                tl.dot(qt, tl.trans(keys), out_dtype=tl.float32)
                             )
-                        prod = libdevice.relu(
-                            tl.dot(qt, tl.trans(keys), out_dtype=tl.float32)
-                        )
-                        off = i * PAGE_SIZE + offs
-                        tl.store(
+                            off = i * PAGE_SIZE + offs
+                            tl.store(
+                                w_ptr
+                                + (
+                                    (row * WS_SLOTS + (g if MANUAL_SYNC else 0))
+                                    * PAD_HEADS
+                                    + heads[:, None]
+                                )
+                                * SEG
+                                + off[None, :],
+                                prod,
+                                mask=(offs[None, :] < PAGE_SIZE) & (off[None, :] < SEG),
+                            )
+                        if MANUAL_SYNC:
+                            al.sync_block_set(
+                                "cube",
+                                "vector",
+                                1 + g,
+                                al.PIPE.PIPE_FIX,
+                                al.PIPE.PIPE_MTE2,
+                            )
+                            al.sync_block_wait(
+                                "cube",
+                                "vector",
+                                1 + g,
+                                al.PIPE.PIPE_FIX,
+                                al.PIPE.PIPE_MTE2,
+                            )
+                        x = tl.load(
                             w_ptr
                             + (
                                 (row * WS_SLOTS + (g if MANUAL_SYNC else 0)) * PAD_HEADS
                                 + heads[:, None]
                             )
                             * SEG
-                            + off[None, :],
-                            prod,
-                            mask=(offs[None, :] < PAGE_SIZE) & (off[None, :] < SEG),
+                            + p[None, :]
+                        ).to(tl.float32)
+                        score = tl.sum(x, axis=0)
+                        score = tl.where(
+                            (p < GROUP_COLS) & (g * GROUP_COLS + p < vis),
+                            score,
+                            float("-inf"),
                         )
-                    if MANUAL_SYNC:
-                        al.sync_block_set(
-                            "cube",
-                            "vector",
-                            1 + g,
-                            al.PIPE.PIPE_FIX,
-                            al.PIPE.PIPE_MTE2,
+                        proposals = tle.dsa.ascend.raw(
+                            "sort_1d_pack",
+                            score * inv_score_divisor,
+                            tmp,
+                            True,
+                            TOPK,
+                            g * GROUP_COLS,
+                            SORT_IMPL,
+                            out=obuf,
                         )
-                        al.sync_block_wait(
-                            "cube",
-                            "vector",
-                            1 + g,
-                            al.PIPE.PIPE_FIX,
-                            al.PIPE.PIPE_MTE2,
+                        tl.store(
+                            props_ptr + (row * SLOTS + g) * 2 * TOPK + oo,
+                            proposals,
                         )
-                    x = tl.load(
-                        w_ptr
-                        + (
-                            (row * WS_SLOTS + (g if MANUAL_SYNC else 0)) * PAD_HEADS
-                            + heads[:, None]
-                        )
-                        * SEG
-                        + p[None, :]
-                    ).to(tl.float32)
-                    score = tl.sum(x, axis=0)
-                    score = tl.where(
-                        (p < GROUP_COLS) & (g * GROUP_COLS + p < vis),
-                        score,
-                        float("-inf"),
-                    )
-                    proposals = tle.dsa.ascend.raw(
-                        "sort_1d_pack",
-                        score * inv_score_divisor,
-                        tmp,
-                        True,
-                        TOPK,
-                        g * GROUP_COLS,
-                        SORT_IMPL,
-                        out=obuf,
-                    )
-                    tl.store(
-                        props_ptr + (row * SLOTS + g) * 2 * TOPK + oo,
-                        proposals,
-                    )
 
 
 @triton.jit
@@ -974,7 +986,17 @@ def _qsa_grouped_merge_kernel(
                 view = tle.dsa.subview(in_ub, [2 * 2 * TOPK], [2 * TOPK], [1])
                 tle.dsa.copy(base + (GROUPS - 1) * 2 * TOPK + oo, view, [2 * TOPK])
             z = tl.zeros([], dtype=tl.int32)
-            l_rest = tl.minimum(TOPK, tl.maximum(row_len - (GROUPS - 1) * SEG_LEN, 0))
+            if N_REST == 1:
+                # Nine groups: the last way is the 9th group, still outside
+                # got_a/got_b.
+                l_rest = tl.minimum(
+                    TOPK, tl.maximum(row_len - (GROUPS - 1) * SEG_LEN, 0)
+                )
+            else:
+                # Eight groups: got_b already contains the 8th group.  Passing
+                # its length as a third way would merge group 7 twice (latent
+                # bug found when rows < 56 started using the grouped path).
+                l_rest = tl.zeros([], dtype=tl.int32)
             _merge4_exhaust(in_t, base, 2 + N_REST, got_a, got_b, l_rest, z, TOPK)
             tle.dsa.copy(base + oo, s_ub, [2 * TOPK])
             dval = tl.zeros([TOPK], dtype=tl.float32)
@@ -1109,7 +1131,8 @@ def _run_grouped_score_select(
     props = _get_grouped_props(device, rows, slots, block_topk)
     got = _get_grouped_got(device, rows)
     row_starts = _get_row_starts(device, rows)
-    grid = (min(rows, cores),)
+    gsplit = _GROUPED_GSPLIT if manual else 1
+    grid = (min(rows, cores), gsplit)
     launch = lambda: _qsa_grouped_score_select_kernel[grid](
         q,
         k_cache,
@@ -1146,6 +1169,7 @@ def _run_grouped_score_select(
         SORT_IMPL=_SORT_IMPL_BASE,
         MANUAL_SYNC=manual,
         WS_SLOTS=groups if manual else 1,
+        GSPLIT=gsplit,
         num_warps=_SCORE_NUM_WARPS,
         num_stages=_GROUPED_NUM_STAGES,
         multibuffer=_GROUPED_MULTIBUFFER,
@@ -1209,6 +1233,7 @@ def _run_grouped_score_select(
                 SORT_IMPL=_SORT_IMPL_BASE,
                 MANUAL_SYNC=False,
                 WS_SLOTS=1,
+                GSPLIT=1,
                 num_warps=_SCORE_NUM_WARPS,
                 num_stages=1,
             )
@@ -1217,8 +1242,18 @@ def _run_grouped_score_select(
     else:
         launch()
     # Merge grid: 200 CTAs measured -15% at rows=512 (one CTA per row is 26
-    # waves); small batches keep one CTA per row (a wider grid only adds waves).
-    merge_grid = 200 if rows >= 256 else min(rows, 100)
+    # waves); 48..127 rows want 32 CTAs (two waves over the 20 cores, 1.5-4
+    # rows each), and tiny batches keep one CTA per row.
+    if rows >= 256:
+        merge_grid = 200
+    elif rows >= 128:
+        merge_grid = 100
+    elif rows >= 48:
+        # 48..127 rows: 32 CTAs (1.5-4 rows each) fill the 20 cores in two
+        # waves; one CTA per row needs 3-7 waves.  Measured -2..-4% at 53/56/64.
+        merge_grid = 32
+    else:
+        merge_grid = rows
     if _GROUPED_FUSED_MERGE:
         _qsa_grouped_merge_kernel[(merge_grid,)](
             row_starts,

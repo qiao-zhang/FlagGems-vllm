@@ -39,25 +39,30 @@ score[row, c] = ( Σ_h relu( q[row,h] · k[c] ) * w[h] ) / sqrt(D)
 
 ## 2. 当前性能与路由（2026-12-07，`ba56ca0`）
 
-14 个 benchmark shape（kernel 模式、算术平均）：**bf16 0.841、int8 0.967**。
-最近两次完整运行的均值是 bf16 0.807 / 0.841、int8 0.951 / 0.967——同一 commit
-未改动的形状也会有 ±5~12% 的漂移，**绝对均值只作趋势，结论一律以同进程 A/B 为准**
-（纪律见 §6）。逐形状的数字与路由见 `13_decode_gap_to_095.md` §11。
+14 个 benchmark shape（kernel 模式、算术平均）：**bf16 0.894、int8 0.964**。
+最近几次完整运行的均值是 bf16 0.807 / 0.841 / 0.866 / 0.894、int8 0.951 / 0.967 /
+0.959 / 0.964——同一 commit 未改动的形状也会有 ±5~12% 的漂移，**绝对均值只作趋势，
+结论一律以同进程 A/B 为准**（纪律见 §6）。逐形状的数字与路由见
+`13_decode_gap_to_095.md` §11。
 
 decode，rows=512、columns=16896（88 页 × 192）、k=512，**kernel 模式**：
 
 | 路径 | 组成 | 合计 | 备注 |
 | --- | --- | ---: | --- |
-| bf16（grouped，默认） | grouped kernel（score + 组内 sort）1197~1247 µs + merge 95~110 µs | 1331~1395 µs | rows≥56 走这条 |
+| bf16（grouped，默认） | grouped kernel（score + 组内 sort）1197~1247 µs + merge 95~110 µs | 1305~1395 µs | rows≥8 走这条，2 条组 lane |
 | bf16（旧路径，对照） | score 1137 µs + topk 478 µs | 1615 µs | grouped 的收益来源 |
 | int8（旧路径） | score 925 µs + topk 451 µs | 1376 µs | 分组版对 int8 +7%，未启用 |
+
+小 batch 的另一种拆法（rows=32）：grouped kernel 114 µs（比旧 score 的 95 µs
+慢 19%）+ merge 21 µs = 135 µs，但省掉了 50 µs 的 topk，整算子仍比旧路径的
+145 µs 快约 10%。
 
 路由表（`is_int8`、行数、几何决定）：
 
 | 条件 | score | 选择 | launch 数 |
 | --- | --- | --- | ---: |
-| bf16，rows ≥ 56，contiguous，一页一 tile，k=512 | grouped kernel（cube 写乘积，vector 组内求和+排序） | 同 kernel + 1 个 fused merge | 2 |
-| bf16，rows < 56（grouped 在小组数下不划算） | 逐页 score | shared seg-sort（**无 pad**，sort+merge） | 3 |
+| bf16，rows ≥ 8，contiguous，一页一 tile，k=512 | grouped kernel（cube 写乘积，vector 组内求和+排序，2 条组 lane） | 同 kernel + 1 个 fused merge | 2 |
+| bf16，rows < 8 | 逐页 score | shared seg-sort（**无 pad**，sort+merge） | 3 |
 | int8（任意行数） | 逐页 score | shared seg-sort（无 pad） | 3 |
 | 几何不安全（columns>32768、segs>7、props>96MB、k≠512）或运行异常 | 逐页 score | `persistent_topk` 回退 | 4 |
 
@@ -86,7 +91,7 @@ grouped kernel 的瓶颈（msprof，rows=512，bf16，详见 `13` §10.2）：
 
 | # | 技术 | 一句话收益 | 文档 |
 | --- | --- | --- | --- |
-| 1 | 分组 score+select（cube 写乘积、vector 组内排序，手写同步 + v4 补丁） | bf16 rows=512 **−18~−23%**，均值 0.716→0.777 | `14_grouped_score_select.md` |
+| 1 | 分组 score+select（cube 写乘积、vector 组内排序，2 条组 lane，手写同步 + v4 补丁） | rows=512 −18~−23%；组 lane 后 bf16 均值 0.841→**0.894** | `14_grouped_score_select.md` |
 | 2 | dot 的 M 只补到真实 head 数 | decode score int8 −12%、bf16 −3.4%；prefill 1.02×/1.08× | `04_dot_m_padding.md` |
 | 3 | 页对齐 tile（BLOCK_N=256，一页一次 dot） | score 约 1.7~1.9× | `01_work_item_and_page_tiling.md` |
 | 4 | 行作为工作项 + 页 lane 划分（含小 batch cap 8、中档 3 条） | rows=1 −13~−16%，rows=32/53 −4.5~−5.1% | `02_parallel_shape.md` |
@@ -187,8 +192,8 @@ grouped kernel 的瓶颈（msprof，rows=512，bf16，详见 `13` §10.2）：
    但它在 operator 模式里会被 host 时间淹掉；要么看 kernel 模式，要么用
    `do_bench_npu` 的 device 计时。
 
-测试入口（当前 decode 140 passed / 13 skipped；decode+prefill+persistent 共
-191 passed / 153 skipped）：
+测试入口（当前 decode 141 passed / 13 skipped；decode+prefill+persistent 共
+192 passed / 153 skipped）：
 
 ```shell
 ASCEND_RT_VISIBLE_DEVICES=0 pytest -q tests/test_qsa_select_paged_decode.py
