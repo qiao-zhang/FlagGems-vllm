@@ -1,8 +1,10 @@
 # 02. 并行形状：行 × 页 lane 的 grid
 
 > 对应代码：`qsa_select_paged_decode.py` 里 `grid0/grid1` 的计算与
-> `_SCORE_PAGE_LANES`；`_score_programs()`。
-> 相关提交：`80ee730`（宽 batch 分页 lane）、`69ef21c`（lane 收到 2）。
+> `_SCORE_PAGE_LANES` / `_SCORE_MID_LANES` / `_SCORE_SMALL_GRID_CAP`；
+> `_score_programs()`。
+> 相关提交：`80ee730`（宽 batch 分页 lane）、`69ef21c`（lane 收到 2）、
+> `6bded29`（小 batch cap 8）、`ba56ca0`（中档 bf16 3 条）。
 
 ## 0. 一句话
 
@@ -23,9 +25,14 @@ grid = (rows,)          # 一行一个 program
 ```python
 cores = _score_programs(index)            # 910B 上实测饱和于 20（cube 核数）
 grid0 = min(rows, cores)                  # 行方向先铺满核
-# rows >= cores：每行再拆 _SCORE_PAGE_LANES 条页流（=2）
-# rows <  cores：按 cores // rows 拆，让一行也能用满设备
-grid1 = _SCORE_PAGE_LANES if rows >= cores else max(1, cores // grid0)
+lanes = 2                                 # bf16/int8 默认
+if not is_int8 and cores <= rows < 56:    # 中档 bf16：3 条（见 §3）
+    lanes = 3
+if is_int8 and rows >= 256:               # int8 大档：1 条（见 §3）
+    lanes = 1
+# rows < cores：不再用 cores//rows（rows=1 会得到 20 条、每条 4 页），
+# 而是给页 lane 数设上限 8，让小 batch 的 per-program 固定开销不失控
+grid1 = lanes if rows >= cores else max(1, min(8, cores // grid0))
 grid = (grid0, grid1)
 ```
 
@@ -56,6 +63,12 @@ for tile in tl.range(lane_page, num_tiles, page_stride, ...):
   （+2.6% / −2.8%），所以门槛放在 **256**；64/53/32 仍是 2 条。bf16 保持 2 条。
   实现：`_SCORE_PAGE_LANES_INT8` + `_SCORE_INT8_ONE_LANE_ROWS`，dispatch 里按
   dtype 和行数选，`lanes` 再走原来的 `rows >= cores` 判断。
+- 2026-12-07 小 batch：`rows < cores` 原来是 `grid1 = cores // rows`（rows=1 →
+  20 个 CTA、每个 ~4 页），per-program 固定开销占主导。改成 `min(8, cores//rows)`：
+  rows=1 bf16 **−13.4%** / int8 **−16.0%**，rows=2 −4.8% / −7.1%，4/8 行噪声级。
+- 2026-12-07 中档 bf16：`cores ≤ rows < 56` 从 2 条改 **3 条**（int8 保持 2 条，
+  3 条实测 +3~4%）。同进程 A/B：rows=20/24/32/40/48/53 分别是
+  0/−1.2%/**−4.5%**/**−5.2%**/−1.7%/**−5.1%**，从不回退。
 
 ## 4. 参考实现 / 对照
 
@@ -78,6 +91,9 @@ for tile in tl.range(lane_page, num_tiles, page_stride, ...):
 
 - `grid1` 太大（8）会让每个 program 的页数太少，固定开销占比上升 → +20%。
 - 小 batch（rows<cores）不要用 `_SCORE_PAGE_LANES`，否则 `grid0` 会小于核数而 `grid1`
-  又去抢同一批核；此时 `cores // rows` 才是对的。
+  又去抢同一批核；此时按 `cores // rows` 补满，但**要设上限**（8）——不限的话
+  rows=1 会退化成 20 个只干 4 页的 CTA。
+- 中档的 3 条 lane 是 **bf16 专属**：同样规则套到 int8 会 +3~4%（它的 tile 更小，
+  多一条 lane 只是多一次排队）。
 - 交错页的代价是 `tile` 上的 `//`/`%`（取页号、页内偏移）——这两个是标量除，
   在 `TILES_PER_PAGE=1` 时编译器能约掉；如果页宽不是 2 的幂要注意它们变贵。

@@ -112,6 +112,31 @@ def test_grouped_topk(shape, dtype):
 - `gems_assert_equal(result, expected)`: 严格逐位或整型完全相等断言；
 - `gems_assert_close(result, expected, rtol, atol)`: 浮点误差范围内的数值接近性断言。
 
+## 路由有效性验证
+
+当一个算子有多条执行路径（硬件特化、形状阈值、回退路径）时，**测试全绿不代表你测到了
+想测的那条路**。真实案例：QSA decode 的 pad-free 路由在清理死代码时误删了一个缓存
+字典，函数抛 `NameError` 被 `except` 吞掉并静默回退到 `persistent_topk`；140 个测试
+全部通过（回退路径本身也正确），但性能数据其实是回退路径的。
+
+建议：
+
+1. 给每条路由加**可观测的断言**：测试里显式检查走了哪条路（launch 计数、env 开关、
+   warn/日志，或直接调用内部 dispatch 并断言分支）；
+2. 对"选择/索引"类输出，断言**逐行集合或逐位相同**（例如排序后比较），而不只是
+   数值接近；
+3. 用环境变量强制切换，**主路径和回退路径都跑一遍**；
+4. 性能 A/B 时把"实际路由"打印出来，和数字一起留档。
+
+```python
+# 主路径与回退路径都覆盖
+monkeypatch.setenv("FLAGGEMS_ASCEND_QSA_TOPK", "persistent")
+gems_assert_equal(result.sort(1).values, ref.sort(1).values)
+
+monkeypatch.delenv("FLAGGEMS_ASCEND_QSA_TOPK")
+gems_assert_equal(result.sort(1).values, ref.sort(1).values)
+```
+
 ## 下一步
 
 - [测试覆盖率](coverage.md)

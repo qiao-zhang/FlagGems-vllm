@@ -2,15 +2,17 @@
 
 这套文档的目标：**把当前版本的每一个优化，从"机会 → 原因 → 参考实现 → 可泛化思想"
 讲清楚**，并且把做过的、没落地的实验也解释透（为什么没落地）。每篇都配"优化前/优化后"
-的源码片段（带就地注释），数据来自本机（Ascend 910B4-1、CANN 9.2.1、triton-ascend 3.5.1）。
+的源码片段（带就地注释），数据来自本机（Ascend 910B4-1、CANN 9.2.1、
+triton-ascend/FlagTree 0.7.2a1）。
 
 读法建议：
 
-- 想快速知道"现在有多快、时间花在哪" → 本文件的 §2、§3；
+- 想快速知道"现在有多快、哪个形状走哪条路、时间花在哪" → 本文件的 §2；
 - 想看某个优化的来龙去脉 → 直接跳到对应编号（索引见 §5）；
 - 想看"为什么某些看起来更牛的做法没做" → `10_experiments_not_landed.md`；
 - 想和厂商的 AscendC 实现对照 → `11_cann_ascendc_comparison.md`；
 - 想看 decode 离 0.95 SpeedUp 还差什么 → `13_decode_gap_to_095.md`；
+- 想知道"分组 score+select"这个最大的一笔怎么做 → `14_grouped_score_select.md`；
 - 遇到不认识的硬件/工具链名词 → 本文件 §4 的术语表。
 
 ---
@@ -35,40 +37,46 @@ score[row, c] = ( Σ_h relu( q[row,h] · k[c] ) * w[h] ) / sqrt(D)
 
 ---
 
-## 2. 当前性能（本手册写作时的状态）
+## 2. 当前性能与路由（2026-12-07，`ba56ca0`）
 
-decode，rows=512、columns=16896（88 页 × 192）、k=512，**kernel 模式、各 kernel 时长之和**：
+14 个 benchmark shape（kernel 模式、算术平均）：**bf16 0.841、int8 0.967**。
+最近两次完整运行的均值是 bf16 0.807 / 0.841、int8 0.951 / 0.967——同一 commit
+未改动的形状也会有 ±5~12% 的漂移，**绝对均值只作趋势，结论一律以同进程 A/B 为准**
+（纪律见 §6）。逐形状的数字与路由见 `13_decode_gap_to_095.md` §11。
 
-| 阶段 | bf16 | 占比 | int8 | 占比 |
-| --- | ---: | ---: | ---: | ---: |
-| score kernel | ~1.10 ms | ~66% | ~1.00 ms | ~64% |
-| 选择（sort + 两级归并 + 填充） | 575.6 µs | ~34% | 568.5 µs | ~36% |
-| 合计 | ~1.67 ms | | ~1.57 ms | |
+decode，rows=512、columns=16896（88 页 × 192）、k=512，**kernel 模式**：
 
-对 CANN `npu_lightning_indexer` / `npu_quant_lightning_indexer` 的算术平均加速比
-（14 个 benchmark shape、kernel 模式）：**bf16 0.682、int8 0.810**。
-作为参照：本手册整理前是 0.660 / 0.778，再往前（本轮优化开始时）是 0.638 / 0.716。
-拆解见 `10_experiments_not_landed.md` §10.9。
+| 路径 | 组成 | 合计 | 备注 |
+| --- | --- | ---: | --- |
+| bf16（grouped，默认） | grouped kernel（score + 组内 sort）1197~1247 µs + merge 95~110 µs | 1331~1395 µs | rows≥56 走这条 |
+| bf16（旧路径，对照） | score 1137 µs + topk 478 µs | 1615 µs | grouped 的收益来源 |
+| int8（旧路径） | score 925 µs + topk 451 µs | 1376 µs | 分组版对 int8 +7%，未启用 |
 
-选择阶段内部（bf16）：
+路由表（`is_int8`、行数、几何决定）：
 
-| kernel | 时长 | 占选择 | 瓶颈 |
-| --- | ---: | ---: | --- |
-| `_psegmerge_seg_sort` | 397.7 µs | 69% | 向量 88% |
-| `_psegmerge_merge_final` | 94.4 µs | 16% | scalar 64% |
-| `_psegmerge_merge_level` | 63.0 µs | 11% | scalar 40% / mte2 24% |
-| `_radix_hist_trivial_all` | 20.5 µs | 4% | 纯 launch 开销 |
+| 条件 | score | 选择 | launch 数 |
+| --- | --- | --- | ---: |
+| bf16，rows ≥ 56，contiguous，一页一 tile，k=512 | grouped kernel（cube 写乘积，vector 组内求和+排序） | 同 kernel + 1 个 fused merge | 2 |
+| bf16，rows < 56（grouped 在小组数下不划算） | 逐页 score | shared seg-sort（**无 pad**，sort+merge） | 3 |
+| int8（任意行数） | 逐页 score | shared seg-sort（无 pad） | 3 |
+| 几何不安全（columns>32768、segs>7、props>96MB、k≠512）或运行异常 | 逐页 score | `persistent_topk` 回退 | 4 |
 
-score 阶段内部（bf16，管道重叠，**不能相加**）：
+选择阶段内部（旧路径，bf16，rows=512，同进程今天复测）：
+`_ascend_topk_seg_sort_kernel` **375.7 µs**（83%，向量受限）+
+`_ascend_topk_seg_merge_kernel` **68.1 µs**（15%，scalar 受限）= 453.1 µs。
+pad kernel 已经去掉（`9147246`），所以只有两个 launch。
 
-| 管道 | 时间 | 占窗口 | 含义 |
-| --- | ---: | ---: | --- |
-| **AIC scalar** | 1038 µs | 0.90 | 每页的地址/掩码/命令/同步链 |
-| AIC mte1 / mte2 | 696 / 695 µs | 0.60 | K、Q 的分层搬运 |
-| AIC fixpipe | 294 µs | 0.26 | L0C 出口 |
-| AIC mac | 221 µs | 0.19 | 真正的乘加 |
-| AIV mte2 / mte3 | 253 / 233 µs | 0.22 / 0.20 | UB 侧搬运 |
-| AIV scalar / vec | 210 / 75 µs | 0.18 / 0.07 | 尾部归约 |
+grouped kernel 的瓶颈（msprof，rows=512，bf16，详见 `13` §10.2）：
+
+| 管道 | 占比 | 含义 |
+| --- | ---: | --- |
+| AIC MTE1（L1→L0） | 60% | K tile 搬运，**cube 有 92% 时间在等它** |
+| AIC MTE2（GM→L1） | 71% | 页表寻址后的 K 读入 |
+| AIV vec | 50% | 组内 reduce + 硬件排序（仍有余量） |
+| AIC cube（mac） | 19% | 已贴在 L1→L0 ≈ **2.0 TB/s** 的 roofline 上 |
+
+对 CANN `npu_lightning_indexer` / `npu_quant_lightning_indexer` 的拆解、还差什么，
+见 `13` §1~§2；厂商实现的源码级对照见 `11`。
 
 ---
 
@@ -78,15 +86,17 @@ score 阶段内部（bf16，管道重叠，**不能相加**）：
 
 | # | 技术 | 一句话收益 | 文档 |
 | --- | --- | --- | --- |
-| 1 | dot 的 M 只补到真实 head 数 | decode score int8 −12%、bf16 −3.4%；prefill 平均 1.02×/1.08× | `04_dot_m_padding.md` |
-| 2 | 页对齐 tile（BLOCK_N=256，一页一次 dot） | score 约 1.7~1.9× | `01_work_item_and_page_tiling.md` |
-| 3 | 行作为工作项 + 页 lane 划分 | 大 batch 的 DMA 与页流均衡 | `02_parallel_shape.md` |
-| 4 | 流水参数（unroll / num_stages / lane） | op 级 1.03×（M 收窄后重扫） | `03_pipeline_and_launch_params.md` |
-| 5 | K 的两种载入（内页去 mask / make_block_ptr） | 小池 −6~9%，大池回退 | `05_k_load_paths.md` |
-| 6 | int8 反量化尾巴（int32 relu、k_scale 外提） | int8 kernel 均值 0.582→0.703 | `06_int8_epilogue.md` |
-| 7 | 选择：分段排序 + 持续化归并（grid 200/40、跳过空段） | top-k −15.5%（k=512） | `07_topk_segmerge.md` |
-| 8 | prefill 的 16 行 × 4 头打包 + owners/short-row 跳过 | prefill 1.15~1.23× | `08_prefill_grouped.md` |
-| 9 | host 侧：workspace 缓存、TLE 路由阈值、device index | 小批量 −30~60 µs | `09_host_and_workspace.md` |
+| 1 | 分组 score+select（cube 写乘积、vector 组内排序，手写同步 + v4 补丁） | bf16 rows=512 **−18~−23%**，均值 0.716→0.777 | `14_grouped_score_select.md` |
+| 2 | dot 的 M 只补到真实 head 数 | decode score int8 −12%、bf16 −3.4%；prefill 1.02×/1.08× | `04_dot_m_padding.md` |
+| 3 | 页对齐 tile（BLOCK_N=256，一页一次 dot） | score 约 1.7~1.9× | `01_work_item_and_page_tiling.md` |
+| 4 | 行作为工作项 + 页 lane 划分（含小 batch cap 8、中档 3 条） | rows=1 −13~−16%，rows=32/53 −4.5~−5.1% | `02_parallel_shape.md` |
+| 5 | 流水参数（unroll / num_stages / lane） | op 级 1.03×（M 收窄后重扫） | `03_pipeline_and_launch_params.md` |
+| 6 | K 的两种载入（内页去 mask / make_block_ptr） | 小池 −6~9%，大池回退 | `05_k_load_paths.md` |
+| 7 | int8 反量化尾巴（int32 relu、k_scale 外提） | int8 kernel 均值 0.582→0.703 | `06_int8_epilogue.md` |
+| 8 | 选择：分段排序 + 合并（grid 200/40、跳过空段、去 pad） | top-k −15.5%（grid），去 pad 小 batch −10% | `07_topk_segmerge.md` |
+| 9 | 两段式 merge：grid 200 + 两级合成一个 kernel | merge −15%，整算子 −0.4~−4% | `13` §10.4/§10.4.1 |
+| 10 | prefill 的 16 行 × 4 头打包 + owners/short-row 跳过 | prefill 1.15~1.23× | `08_prefill_grouped.md` |
+| 11 | host 侧：workspace 缓存、路由阈值、device index | 小批量 −30~60 µs | `09_host_and_workspace.md` |
 
 没落地但值得知道的：`10_experiments_not_landed.md`；厂商 AscendC 对照：
 `11_cann_ascendc_comparison.md`；工具链缺陷与复现：`12_toolchain_bugs.md`。
@@ -111,12 +121,14 @@ score 阶段内部（bf16，管道重叠，**不能相加**）：
 - **page / PAGE=192**：压缩 KV 的一页 = 192 个 token；物理页由 `page_table` 映射。
 - **visible**：该行实际可见的列数（≤ columns=16896）。
 - **logits**：score kernel 的输出矩阵 `[rows, columns]`（fp32），仅 `visible` 列有效。
-- **proposals**：排序算子对一段 4096 列给出的候选（value, encoded index 对），
+- **proposals**：排序算子对一段列给出的候选（value, encoded index 对），
   我们取每段前 k=512 个。
-- **segmerge**：我们的选择路线——把一行切成若干 4096 列段，每段排序出 k 个候选，
-  再 k 路归并成最终 top-k。
+- **segmerge / seg-sort**：选择路线——把一行切成若干 2048/4096 列段，每段排序出 k 个
+  候选，再 ≤7 路归并成最终 top-k。
+- **grouped path**：把"选择"融进 score kernel 的路径——列按 10 页（1920 列）分组，
+  cube 把每组 relu 后的乘积写 GM，vector 在组边界求和 + 排序（见 `14`）。
 - **TLE**：Triton 的 Ascend 扩展库（`triton.experimental.tle`），提供排序/归并
-  自定义算子、UB buffer、跨核同步等。
+  自定义算子、UB/L1 buffer、跨核同步等。
 - **mix / AIC_1_2**：一个 block 同时占 1 个 cube 核和 2 个 vector 核的调度形态。
 
 **profiler 口径**
@@ -131,27 +143,70 @@ score 阶段内部（bf16，管道重叠，**不能相加**）：
 | 文件 | 内容 |
 | --- | --- |
 | `01_work_item_and_page_tiling.md` | 工作项=行、页对齐 BLOCK_N=256、一页一次 dot |
-| `02_parallel_shape.md` | grid 形状、页 lane、小 batch 的拆分 |
+| `02_parallel_shape.md` | grid 形状、页 lane、小 batch 的拆分与上限 |
 | `03_pipeline_and_launch_params.md` | unroll、num_stages、lane 的重扫（含"为什么旧调参失效"） |
 | `04_dot_m_padding.md` | dot 的 M 从 16 收到真实 head 数（decode+prefill） |
 | `05_k_load_paths.md` | 内页去 mask、`make_block_ptr`、按池大小切换 |
 | `06_int8_epilogue.md` | int8 反量化：int32 relu、k_scale 只乘一次、倒数折进 q_scale |
-| `07_topk_segmerge.md` | 分段排序 + 持续化归并、grid 200/40、跳过空段、TLE 短行路由 |
+| `07_topk_segmerge.md` | 分段排序 + 硬件归并、grid 200/40、跳过空段、去 pad 的两 launch 路由 |
 | `08_prefill_grouped.md` | prefill 的 16 行 × 4 头打包、owners 跳过、短行跳过、chunk 预算 |
-| `09_host_and_workspace.md` | logits/workspace 复用、TLE 路由阈值、device index 归一化 |
+| `09_host_and_workspace.md` | logits/workspace 复用、路由阈值、device index 归一化 |
 | `10_experiments_not_landed.md` | 融合选择、手写流水、TensorView、`sub_vec_id`、fixpipe 反量化、radix 选择… |
 | `11_cann_ascendc_comparison.md` | 官方 AscendC 源码结构、常量、差距归因、可搬/不可搬 |
-| `12_toolchain_bugs.md` | `dot+TLE` 崩溃、bytecode v4、8 段排序丢结果、UB 溢出 |
+| `12_toolchain_bugs.md` | `dot+TLE` 崩溃、bytecode v4、8 段排序丢结果、UB 溢出（都带最小复现） |
+| `13_decode_gap_to_095.md` | 阶段账本、msprof、旋钮扫描、0.95 差距、**路由 map + 最终数字**（§11） |
+| `14_grouped_score_select.md` | 分组 score+select：结构、手写同步、v4 补丁、回退、数据 |
 
 典型阅读路径：
 
-1. **只想懂"为什么快"**：`01` → `04` → `07`；
-2. **想接手继续优化**：`README §2` → `03` → `10` → `11`；
+1. **只想懂"为什么快"**：`01` → `04` → `07` → `14`；
+2. **想接手继续优化**：`README §2` → `13`（§10/§11）→ `14` → `10` → `11`；
 3. **想给上游报 bug**：`12`（每个都有最小复现）。
 
 ---
 
-## 6. 历史文档说明
+## 6. 验证纪律（每次改动都必须做）
+
+这个仓库的性能数字有三个坑，文档里所有结论都按下面的方法得到：
+
+1. **绝对均值会漂**：同一 commit、未改动的形状，两次完整 benchmark 可以差 5~12%。
+   所以**结论只用同进程交替 A/B**（`old(); new(); old(); new()`，取 min 或中位），
+   跨 session 的均值只当趋势。
+2. **测试全绿 ≠ 优化生效**：一次清理死代码时把 `_SORT_PAD_DUMMY` 删掉，
+   `_get_sort_pad_dummy` 抛 `NameError` 被 `_select_topk` 的 `except` 吞掉，
+   路由静默回退 `persistent_topk`——测试 140 项仍全绿，但性能数字是旧路径的。
+   现在 A/B 里同时断言"**实际走了哪条路**"和"**选择逐行相同**"：
+
+   ```python
+   old(); new(); torch.npu.synchronize()
+   same = int((out_old.sort(1).values == out_new.sort(1).values).all(1).sum())
+   assert same == rows, same            # bit-identical 选择
+   ```
+
+3. **别把 launch 数/固定开销当噪声**：小 batch 上少一个 kernel launch 就是 3~10%，
+   但它在 operator 模式里会被 host 时间淹掉；要么看 kernel 模式，要么用
+   `do_bench_npu` 的 device 计时。
+
+测试入口（当前 decode 140 passed / 13 skipped；decode+prefill+persistent 共
+191 passed / 153 skipped）：
+
+```shell
+ASCEND_RT_VISIBLE_DEVICES=0 pytest -q tests/test_qsa_select_paged_decode.py
+ASCEND_RT_VISIBLE_DEVICES=0 pytest -q tests/test_qsa_select_paged_prefill.py
+ASCEND_RT_VISIBLE_DEVICES=0 pytest -q tests/test_persistent_topk_ascend.py
+```
+
+benchmark（不要改脚本；用 `--record json` 留档，便于同 commit 对比）：
+
+```shell
+ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src pytest -q \
+    benchmark/test_qsa_select_paged_decode.py --mode=kernel \
+    --record json --output /tmp/opencode/bench.json
+```
+
+---
+
+## 7. 历史文档说明
 
 `docs/` 下还有若干早期文档（`qsa_decode_score_kernel_analysis.md`、
 `qsa_select_paged_decode_optimization_log.md`、`qsa_select_paged_decode_pipeline_optimization.md`、

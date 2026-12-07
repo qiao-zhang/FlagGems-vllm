@@ -3,13 +3,15 @@
 > 对应代码：`src/flaggems_vllm/runtime/backend/_ascend/ops/persistent_topk.py`
 > 的 `segmerge_persistent` 系列；dispatch 在 `qsa_select_paged_decode.py` 的
 > `_select_topk()` 与 `persistent_topk()`。
-> 相关提交：`9ea4aa0`（跳过空段）、`ff8c7eb`（grid 40→200）。
+> 相关提交：`9ea4aa0`（跳过空段）、`ff8c7eb`（grid 40→200）、
+> `14d4579`（QSA 私有直调）、`9147246`（去 pad）。
 
 ## 0. 一句话
 
 Top-k 没有用"通用选择算法"，而是用**硬件的分段排序 + 归并原语**：一行切 5 段 4096 列，
-每段用设备 sort op 排出前 k=512 个候选，再做 4 路耗尽归并。三个优化点：
-**grid 200**（快 −15%）、**跳过整段填充**、以及 **k>1024 的半段路线必须留在 grid 40**。
+每段用设备 sort op 排出前 k=512 个候选，再做 4 路耗尽归并。几个优化点：
+**grid 200**（persistent 快 −15%）、**跳过整段填充**、**k>1024 的半段路线留在
+grid 40**，以及当前生产用的 **QSA 私有直调（2 个 launch、无 pad）**。
 
 ## 1. 为什么是"排序"而不是"radix 选择"
 
@@ -95,10 +97,13 @@ k=2048 时一整段排序需要 144 KB UB，kernel 编不过；于是把每段�
 | grid=40 | 664.7 µs |
 | grid=40 + 跳过空段 | ~655 µs |
 | **grid=200 + 跳过空段** | **568.4 µs** |
-| QSA 私有共享 segsort（rows>64，3 launch） | **457 µs** |
+| QSA 私有共享 segsort（任意行数，pad+sort+merge，3 launch） | **457 µs** |
+| **同上 + 去 pad（当前生产，2 launch）** | **453 µs** |
 
-组成：seg_sort 397.7 / merge_final 94.4 / merge_level 63.0 / trivial 填充 20.5 µs。
-瓶颈：seg_sort 是**向量饱和**（88%），归并是 **scalar 受限**（40~64%）。
+组成：persistent 路线的 seg_sort 397.7 / merge_final 94.4 / merge_level 63.0 /
+trivial 填充 20.5 µs；当前 QSA 路线是 sort 375.7 + merge 68.1 = 453.1 µs
+（rows=512，2026-12-07 同进程复测）。瓶颈：seg_sort 是**向量饱和**（88%），
+归并是 **scalar 受限**（40~64%）。
 
 ## 7. 参考实现 / 对照
 
@@ -107,21 +112,20 @@ k=2048 时一整段排序需要 144 KB UB，kernel 编不过；于是把每段�
   `virTopK = isSparseCountOver2K ? sparseCount : BASE_TOPK(2048)`。
   这就是为什么它 `sparse_count` 从 8 扫到 2048 总时长不动（定宽 + 与 score 并行）。
   它每个 AIV 处理 `s1BaseSize_/2 = 4` 行，我们一行一个 CTA（这个差异见 `10`）。
-- **我们的短行路由**：rows ≤ 64 时改用 `top_k_per_row_prefill` 的 TLE segsort
-  （3 个 launch，比 persistent 快 1.4~1.5×，见 `09`）。
-- **扩展到所有行（QSA 私有调用）**：rows > 64 时共享管线会切到 ~11 launch 的
-  threshold，所以过去交给 persistent（4 launch）。现在 QSA 直接调同一个
-  `_run_segsort_route`（pad + sort + merge，3 launch），guard 是 `k==512`、
-  `segs<=7`（8 段不精确）、props ≤ 96 MB，失败自动回退 persistent：
+- **QSA 私有直调（当前生产）**：共享管线在 rows>64 时会切到 ~11 launch 的
+  threshold，所以 QSA 直接调 `_run_segsort_nopad`（sort + merge，**2 launch**；
+  logits 多留一个 segment 的 slack，sort 直接读尾部，不再有 pad kernel）。
+  guard 是 `k==512`、`columns<=32768`、`segs<=7`（8 段不精确）、props ≤ 96 MB，
+  失败自动回退 persistent：
 
-  | topk-only（cols=16896） | persistent | 共享 segsort |
+  | topk-only（cols=16896，k=512） | persistent | 共享 segsort（无 pad） |
   | --- | ---: | ---: |
-  | rows=128 | 186 us | **130 us** |
-  | rows=512 | 574 us | **457 us** |
+  | rows=128 | 186 us | **126 us** |
+  | rows=512 | 574 us | **452 us** |
 
-  整算子：kernel bf16 **0.692→0.724**、int8 **0.854→0.891**；
-  operator bf16 **0.461→0.501**（rows=128 778→619 us，512 1707→1516 us）。
-  rows≤64 不变。
+  整算子：kernel bf16 **0.692→0.724**、int8 **0.854→0.891**（直调那一步）；
+  去 pad 再让 int8 14-shape 均值 0.918→0.938、rows=8 的 topk −10%（`9147246`）。
+  现在 bf16 rows≥56 更会直接走分组路径（`14`），只有 rows<56 和 int8 走这条。
 
   prefill 同一套改动（`7b0f450`）：topk-only 128x8192 68→62us、128x16896
   174→129us、512x8192 243→213us、512x16896 563→453us；整算子 kernel bf16
@@ -140,9 +144,12 @@ k=2048 时一整段排序需要 144 KB UB，kernel 编不过；于是把每段�
 ## 9. 边界与坑
 
 - `persistent_topk` 只接受 `k ∈ {512,1024,2048}`；别的 k 会 raise。
-- segs ≤ 4 走短行路线、> 4 走 persistent；两条路线的归并调用形态不同，
-  **不要试图把两者合并**（`merge_exhaust_sort4` 只对原有调用形态稳定，见 `10`）。
-- 8 段（columns≈32768）时 segsort 结果不精确（capture 0.9978），路由已规避。
-- rows>64 走共享 segsort 是 **QSA 私有调用**（依赖 `_run_segsort_route` 这个私有
-  函数），不改共享算子的默认窗口，也不影响其它调用方；异常时置 flag 回退
-  persistent_topk。
+- 当前 QSA 路线支持 **1~7 段**（`k==512`）；`segs>7`、`k≠512`、props>96 MB 才回退
+  persistent。早先"segs ≤4 走短行、>4 走 persistent"的分界已经不存在。
+- 8 段（columns≈32768）时 segsort 结果不精确（capture 0.9978），guard 已排除；
+  这个形状走 persistent（修正版支持 k=2048 的半段路线，见 `12.4/12.5`）。
+- QSA 走共享 segsort 是 **私有调用**（依赖 `_run_segsort_nopad`），不改共享算子的
+  默认窗口，也不影响其它调用方；异常时把该列宽记入 `_TLE_TOPK_BAD_VOCAB` 并回退
+  persistent_topk（进程内不再重试）。
+- 去 pad 的前提是 **logits 多分配一个 segment 的 slack**；如果调用方自己分配
+  logits 且没留 slack，必须走 `pad_rows>0` 的旧形态，否则最后两行会越界。

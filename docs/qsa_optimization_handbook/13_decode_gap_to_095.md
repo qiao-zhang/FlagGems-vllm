@@ -1,74 +1,102 @@
 # 13. Decode 到 0.95 SpeedUp 的差距：怎么拆、还差什么
 
 > 目标：decode 的 kernel 均值 SpeedUp（vs CANN，14 shape）≥ **0.95**。
-> 现状（2026-12-05，`14d4579` 之后）：bf16 **0.724**、int8 **0.891**。
-> 差距：bf16 需 **+31%**、int8 需 **+6.6%**。
+> 现状（2026-12-07，`ba56ca0`）：最近两次完整运行 **bf16 0.807 / 0.841**、
+> **int8 0.951 / 0.967**（同一 commit 未改动的形状也能漂 ±5~12%，见 §11）。
+> 均值已经摸到 0.95，但**大档（rows≥128）仍只有 0.72~0.85**，均值是靠
+> rows≤8 的 1.5~1.9 拉上去的。这篇把"均值"和"逐形状"分开看。
 > 相关：`10.3`/`10.3.1`（手写流水）、`10.4`/`10.4.1`（TensorView）、
-> `10.10`（host 双流）、`11`（CANN 对照）。
+> `10.10`（host 双流）、`11`（CANN 对照）、`14`（分组 score+select）。
 
 ## 0. 一句话
 
-decode 的时间账本是 **score 约 2/3、topk 约 1/3**。要 0.95，在 rows=512 这一档
-需要拿回 ~0.38 ms，而这几乎正好等于**把整个 topk 藏到 score 后面**。厂商的
-AscendC 实现就是这么做的（`MIX_AIC_1_2`：AIC 跑 score、AIV 跑选择，跨核 flag）。
-我们在 Triton 里把三条可能的"藏法"都试过并量化了：
+旧路径的时间账本是 **score 约 2/3、topk 约 1/3**。分组路径已经把 bf16 rows≥56
+的 topk 藏进了 score 的组边界（`14`），所以 bf16 大档从 0.72 走到 0.84~0.90；
+**int8 没有分组**（乘积 4 字节 + `k_scale` gather 让它 +7%），大档仍停在
+0.72~0.78。厂商的 AscendC 实现从一开始就是 `MIX_AIC_1_2`：AIC 跑 score、
+AIV 跑选择，跨核 flag——和我们的分组路径同构（`11`）。
+
+Triton 层"把选择藏起来"的三条路都试过并量化了（分组路径是第四条，唯一成功的）：
 
 | 做法 | 结果 | 章节 |
 | --- | --- | --- |
 | TensorView（gather 多页一次 dot） | 每次 gather 固定 4.6 µs，摊不薄；两种形状直接编不过 | §4 / `10.4` |
 | 手写 TLE 流水（`sync_block_*` + vector scope） | 微基准 15.7→11.3 µs，真实 kernel 0.567→0.555（中性/略降） | §5 / `10.3` |
 | host 双流（score 与 topk 分两条流） | **反向**：两个 topk 双流 855→2860 µs（0.30×） | §6 / `10.10` |
+| **分组 score+select（同 kernel AIC/AIV 分工）** | **bf16 大档 −18~−23%，均值 0.716→0.777** | **`14`** |
 
-结论：**Triton 层的三个方向都不成立**，bf16 的 0.95 需要 custom op（AscendC）
-或框架级的多核流水；int8 走"选择融合 + score 微调"实测到 **0.915~0.929**（中位
-0.918），但融合在 5 段宽度上编不过，最后 2~4 个点仍然卡在同一条路上。
+结论：Triton 里唯一能重叠的是"同一个 kernel 内 cube/vector 分工"；分组路径已经
+落地在 bf16。bf16 剩下的 1~2 个点在 MTE1 的 2 TB/s roofline 上（§3），int8 剩下的
+2~4 个点需要把分组路径的中间表示压到 2 字节（fixpipe/AscendC，`10.6`）。
 
-## 1. 阶段账本（device，columns=16896，`do_bench_npu`）
+## 1. 阶段账本（device，columns=16896，k=512，`do_bench_npu`）
 
-| dtype | rows | full | score | topk | score 占比 | topk 占比 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| bf16 | 512 | 1.586 ms | 1.117 ms | 0.450 ms | 70% | 28% |
-| bf16 | 256 | 0.839 ms | 0.587 ms | 0.237 ms | 70% | 28% |
-| bf16 | 128 | 0.440 ms | 0.302 ms | 0.129 ms | 69% | 29% |
-| int8 | 512 | 1.381 ms | 0.925 ms | 0.453 ms | 67% | 33% |
-| int8 | 256 | 0.714 ms | 0.471 ms | 0.236 ms | 66% | 33% |
-| int8 | 128 | 0.376 ms | 0.244 ms | 0.127 ms | 65% | 34% |
+当前生产路径（分组默认开启）：
+
+| dtype | rows | full | score / grouped kernel | 选择 | 说明 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| bf16 | 512 | 1331~1395 µs | grouped 1197~1247 µs | merge 95~110 µs | score+组内 sort 已在一个 kernel |
+| bf16 | 128 | 408~417 µs | grouped 348~361 µs | merge 34~56 µs | |
+| bf16 | 64 | 268 µs | grouped 224 µs | merge 44 µs | 阈值 56 附近 |
+| bf16 | 8 | 55 µs | score 34 µs | topk 20 µs | 旧路径（无分组） |
+| int8 | 512 | ~1376 µs | score 925 µs | topk 451 µs | 旧路径 |
+| int8 | 256 | 714 µs | score 471 µs | topk 236 µs | 旧路径 |
+| int8 | 128 | 376 µs | score 244 µs | topk 127 µs | 旧路径 |
+
+旧路径（bf16，rows=512）作为对照：score 1137 µs + topk 478 µs = 1615 µs；
+分组把它降到 1331~1395 µs（**−14%**），组内排序只让 page loop 多花 ~5~8%，
+其余收益来自"topk 不再单独占 478 µs"。
 
 （`docs/qsa_tutorials/assets/qsa_decode_profile.py --timing --device-timing`；
 wall 时间含 host，rows≤64 时 host ~0.35 ms 反而是大头，见 `09`。）
 
-topk 已经用共享 segsort（rows>64 私有直调，3 launch，`14d4579`）：
-从 persistent 的 4 launch、0.57 ms 降到 0.45 ms。再往下的空间只有"融合/重叠"，
-不是"再调参数"：`10.7` 的 radix 路线慢 125×，`07` 的硬件排序已接近下限。
+topk 现在是**两个 launch**：shared seg-sort（sort + merge，无 pad，`9147246`）。
+同进程今天复测 rows=512：sort 375.7 µs + merge 68.1 µs = 453.1 µs。再往下的空间
+只有"融合/重叠"，不是"再调参数"：`10.7` 的 radix 路线慢 125×，`07` 的硬件排序
+已接近下限。分组路径把这 453 µs 藏进了组边界（`14`）。
 
-## 2. 0.95 需要多少
+## 2. 0.95 需要多少（逐形状，而不是只看均值）
 
-用 benchmark 里的同批 CANN 基线反推（`speedup = CANN / ours`）：
+用 benchmark 的同批 CANN 基线反推（`speedup = CANN / ours`；数字来自
+`/tmp/opencode/bench_midlanes.json`，bf16 均值 0.841、int8 0.967）：
 
-| dtype | rows | 现状延迟 | 现状 speedup | CANN 基线 | 0.95 要求 | 需省 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| bf16 | 512 | 1588 µs | 0.719 | 1142 µs | ≤1202 µs | **386 µs** |
-| int8 | 512 | 1390 µs | 0.691 | 964 µs | ≤1014 µs | **376 µs** |
+| dtype | rows | 池 | 现状 | CANN 基线 | speedup | 0.95 要求 | 需省 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| bf16 | 512 | 2712 | 1324 µs | 1121 µs | 0.847 | ≤1180 µs | **144 µs（11%）** |
+| bf16 | 512 | 512 | 1133 µs | 1020 µs | 0.900 | ≤1073 µs | 60 µs（5%） |
+| bf16 | 256 | 2712 | 706 µs | 590 µs | 0.835 | ≤621 µs | 85 µs（12%） |
+| bf16 | 128 | 2712 | 374 µs | 309 µs | 0.826 | ≤325 µs | 49 µs（13%） |
+| bf16 | 32 | 2712 | 140 µs | 91 µs | 0.650 | ≤96 µs | 44 µs（31%） |
+| int8 | 512 | 2712 | 1328 µs | 972 µs | 0.732 | ≤1023 µs | **305 µs（23%）** |
+| int8 | 512 | 512 | 1347 µs | 963 µs | 0.715 | ≤1014 µs | 333 µs（25%） |
+| int8 | 256 | 2712 | 706 µs | 536 µs | 0.759 | ≤564 µs | 142 µs（20%） |
+| int8 | 128 | 2712 | 373 µs | 288 µs | 0.771 | ≤303 µs | 70 µs（19%） |
 
-386 µs ≈ topk 的 86%、376 µs ≈ topk 的 83%。也就是说：
+两个结论：
 
-- **bf16**：只有"选择与打分完全重叠"能到 0.95（隐藏全部 topk 后 512 行 ≈1.14 ms，
-  speedup ≈1.00）；单独优化 score 或 topk 各需要 35%/84%，都不现实
-  （CANN 的 score 也只比我们快 5%，排序已经是硬件下限）。
-- **int8**：均值只差 6.6%；若小档（rows≤32，host 主导）不动，大档每档要
-  +10~11%（512 行需省 ~127 µs）。2026-12-05 按这条路径试了一轮：
+- **均值 0.95 是"小档红利"**：rows=1 的 speedup 是 1.50（bf16）/1.84（int8），
+  rows=8 是 0.89/1.86——它们把均值拉过了线，但大档离 0.95 还差 11~25%。
+  评估优化时应该同时看"均值"和"大档逐形状"，否则会被小档掩盖。
+- **大档要 0.95，仍要拿回 100~330 µs**。bf16 这 144 µs 已经不在独立的 topk 上
+  （topk 已藏进分组）——它在 grouped kernel 的 MTE1 字节里；int8 的 305 µs
+  则几乎等于它的整个 topk（451 µs 的 68%），也就是"选择重叠"这一条路。
 
-  - **score 重扫**：int8 在 rows≥256 改回 1 条页 lane（`_SCORE_PAGE_LANES_INT8`），
-    交替 A/B 大档 −0.6~−4.2%；
-  - **选择融合**：decode 的 16896 是 5 段，kernel 内两次归并在当前编译器上
-    `vector core exception`（`10.2`），只有 4 段原型可用（512 行 1.06×、128 行 0.89×）；
-  - **两页一次 dot**（想砍一半页循环标量）：UB 溢出，编不过（`10.11`）。
+### 2.1 int8 曾经尝试过的一轮（2026-12-05）
 
-  实测：kernel 均值 **0.891 → 0.915~0.929（4 次运行，中位 0.918）**；同进程 A/B
-  归因，lane 改动本身值 **+0.5~1 个点**（其余是运行间抖动）。离 0.95 仍差 2~4 个点，
-  而这几个点正好是"选择重叠"（§3）——**int8 的现实上限约 0.92~0.93，0.95 同样做不到**。
+- **score 重扫**：int8 在 rows≥256 改回 1 条页 lane（`_SCORE_PAGE_LANES_INT8`），
+  交替 A/B 大档 −0.6~−4.2%；
+- **选择融合**：decode 的 16896 是 5 段，kernel 内两次归并在当前编译器上
+  `vector core exception`（`10.2`），只有 4 段原型可用（512 行 1.06×、128 行 0.89×）；
+- **两页一次 dot**（想砍一半页循环标量）：UB 溢出，编不过（`10.11`）。
+
+那一轮把均值从 0.891 推到 0.915~0.929（中位 0.918），同进程 A/B 归因 lane 本身
+值 +0.5~1 个点（其余是运行间抖动）。后来的 pad-free、小/中档页 lane 又把它推到
+0.94~0.97。int8 大档的分组路径仍被"4 字节乘积 + k_scale gather"挡住（`14` §6）。
 
 ## 3. 为什么 score 单独提速不可行
+
+> 下面是**旧逐页 score kernel** 的对照（分组路径的 profile 见 §10.2：AIV vec 已到
+> 50%、瓶颈变成 MTE1 的 K 字节）。这张表说明的是"为什么单看逐页 score 无法再提速"。
 
 `11` 的 msprof 对照（rows=512，bf16）：
 
@@ -194,31 +222,31 @@ CANN 的"并行"是**单个 MIX kernel 内 AIC 与 AIV 的并行**，不是多�
 | 杠杆 | 预计收益 | 风险 | 备注 |
 | --- | ---: | --- | --- |
 | 选择融合（sort+merge 一个 kernel，`a981b5d` 原型） | topk 512 行 1.06× → 整体 +2~3% | 高 | 只在 4 段可用；decode 的 5 段在 kernel 内两次归并直接 `vector core exception`（`10.2`） |
-| **选择融合进 score kernel（PR #1114 分组结构，2048 宽组）** | **生产 bf16 −18~−23%**（大档），均值 **0.716 → 0.777** | 中 | ✅ 已接进 dispatch（`10.12`）：手写 `sync_block` + 每组独立 workspace slot，只在本次编译窗口打 bytecode v4 补丁，失败自动回退 |
-| 4096 宽组（≤8 路） | — | — | ❌ UB 228 KiB > 192 KiB（`10.12.3`） |
+| **选择融合进 score kernel（PR #1114 分组结构，2048 宽组）** | **生产 bf16 −18~−23%**（大档），均值 **0.716 → 0.777** | 中 | ✅ 已接进 dispatch（`14`）：手写 `sync_block` + 每组独立 workspace slot，只在本次编译窗口打 bytecode v4 补丁，失败自动回退 |
+| 4096 宽组（≤8 路） | — | — | ❌ UB 228 KiB > 192 KiB（`14` §4） |
 | TLE L1 copy（GM→L1 直供 dot） | score −2% | 低 | 可编可用，但只值 2%（`10.12`） |
-| score 微调（page lanes / unroll / grid） | 1~3% | 低 | 已扫完；2026-12-05 只拿到 int8 rows≥256 的 1 条 lane（−0.6~−4.2%） |
+| score 微调（page lanes / unroll / grid） | 1~3% | 低 | 大档已扫完；2026-12-07 又拿到 rows=1 的 lane cap（−13~−16%）和 bf16 中档 3 条 lane（−4.5~−5.1%，`02`） |
 | 两页一次 dot（N=512，摊薄页循环标量） | 理论 −20~30% score | — | UB 溢出编不过（`10.11`） |
 | host（launcher 缓存 / NPU graph） | 小 batch 5~10% | 低 | rows≤64 有效，大 batch 无感 |
 | **单 kernel 内 AIC/AIV 分工（选择与 score 重叠）** | **+25~30%** | 极高 | 唯一能到 0.95 的路；Triton 表达不了，需 AscendC/custom op |
 
 ## 8. 结论与建议
 
-1. **bf16 的 0.95 在 Triton 内不可达**：账本上它要求把 0.38 ms 的 topk 整段藏掉，
-   而 TensorView、手写流水、host 双流三条路分别被"固定开销"、"7% 尾巴"、
-   "平台无并发"否决（数据在上）。继续微调只能拿到 3~5%。
-2. **分组融合已经把"选择重叠"打通了**（`10.12`）：2048 宽的组让 cube 只写 relu 后的
-   乘积、vector 在组边界求和 + 排序，prototype 在 bf16 上把 score+select 从
-   3229 µs 降到 2514 µs（−22%），capture 0.999990。剩下的工作是生产化，不是可行性。
-3. **int8 的 0.95 差 6.6%**：已做的一轮（page lane + 融合/两页 dot 的探索）把均值
-   从 0.891 推到 **0.915~0.929（4 次运行，中位 0.918）**，同进程 A/B 归因 lane 本身
-   值 +0.5~1 点（其余是运行间抖动）。选择融合和两页 dot 都被编译器挡住，所以现实上限
-   是 **0.92~0.93**，0.95 同样要等重叠。
+1. **bf16 大档 0.83~0.90，均值 0.81~0.84**：分组路径已经把 topk 藏进 score 的
+   组边界（`14`），grouped kernel 贴在 **MTE1 2 TB/s** 的 roofline 上（§10.2）。
+   再往下只有两条：少搬字节（BLOCK_N=256 里 33% 是 padding，Triton 表达不了）
+   或改用 custom op。
+2. **int8 均值 0.94~0.97 是"小档红利"**：大档仍 0.72~0.78。分组路径对 int8 +7%
+   （乘积 4 字节 + `k_scale` gather），要转正需要 2 字节中间表示（fixpipe/AscendC，
+   `10.6`）；在那之前，int8 大档的 0.95 不可达。
+3. **小档（rows≤8）已经由 launch/host 主导**：pad-free（少 1 个 launch）、
+   页 lane cap 8、merge 融合各拿 3~16%。继续抠的性价比高，但上限只有几个点，
+   且会被跑间漂移淹没——必须用同进程 A/B（README §6）。
 4. 下一步（按性价比）：
-   ① **把 `10.12` 的分组融合生产化**（workspace + 9 路两段式归并 + int8 路径），
-      端到端 A/B 后替换默认路径——这是离 0.95 最近的一步；
-   ② 选择融合的负载均衡（修 128 行回退，1~2 天，低风险）；
-   ③ int8 score 再扫一轮 tile/unroll（0.5 天）。
+   ① **int8 分组路径的 2 字节中间表示**（AscendC + fixpipe VDEQF16）——唯一能让
+      int8 大档接近 0.95 的路，也是 `10.6` 预留的原型；
+   ② bf16 大档的 proposal 流量 / merge 再压 1~2%（已接近下限）；
+   ③ 小档的 host：NPU graph / launcher 缓存（需要 vLLM 侧配合）。
 
 ## 9. scalar 到底花在哪（int8，rows=512，`msprof op`）
 
@@ -284,9 +312,12 @@ decode 的 scalar **不是可压缩的大头**：它只是在等每页的访存/
 要再快只有两条路——**更少的页**（更大 tile，被 192 KB UB 挡住）或
 **下一页的加载与当前页的 dot 重叠**（`10.3` 的 TLE 流水，被编译器挡住）。
 
-## 10. 当前生产路径的 profile（2026-12-05，grouped bf16 / 旧 int8）
+## 10. 当前生产路径的 profile（grouped bf16 / 旧 int8）
 
 ### 10.1 阶段账本（bf16，`do_bench_npu`，columns=16896）
+
+下面是 2026-12-05 的 grouped 首版账本（§1 是 2026-12-07 的更新版；两版的差异在
+merge 融合与去 pad，量级不变）：
 
 | rows | full | grouped kernel（score+sort） | merge | 旧路径 score | 旧路径 topk |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -350,6 +381,9 @@ MTE1 的字节数 = 256 列 × 128 维 × 2 B × 页数，而 256 列里只有 1
 瓶颈确实是 MTE1 的字节，不是调度/同步策略。
 
 ### 10.4 merge 的 grid（两段式归并，512/128 行）
+
+> §10.4 之后按时间顺序记录了几笔生产优化（merge 融合、int8 profile、去 pad、
+> 小/中档 lane）；编号保留历史引用，不再严格按"merge 子节"展开。
 
 | grid | 512 行 pairs+final | 128 行 pairs+final |
 | --- | ---: | ---: |
@@ -458,8 +492,85 @@ benchmark 里覆盖 rows=32/53 两个形状（A/B −4.5%/−5.1%）。
 
 1. **merge ~7~10%**：grid 调到 −15%、两级已合成一个 kernel（再省 0.4~4%），
    剩下的 proposal 流量（读 8×4KB/行 + 3×4KB/行）约 20 MB，接近下限；
-2. **launch gap**：grouped + 2 个 merge = 3 个 kernel，512 行约 30~40 µs 的空隙，
-   合并 merge 两段可省一个 gap；
+2. **launch gap**：grouped + fused merge = **2 个 kernel**（两段式 merge 已合成一个，
+   `10.4.1`），再合只能把全行归并并进 grouped kernel，当前跨 CTA 的形态做不到；
 3. **K 的 33% padding**：受 BLOCK_N 必须是 2 的幂限制，Triton 层无解；
 4. **int8**：仍走旧路径（score 925 + topk 450 µs），分组版实测 +7%（4 字节乘积 +
    `k_scale` gather），需要 2 字节中间表示才能转正。
+
+## 11. 路由 map 与最终数字（2026-12-07，`ba56ca0`）
+
+### 11.1 哪个形状走哪条路
+
+三条件互相排斥，按顺序判定（`qsa_select_paged_decode.py` 的 `_grouped_geometry` →
+`_select_topk`）：
+
+| # | 路径 | 触发条件 | launch | 关键常量 |
+| ---: | --- | --- | ---: | --- |
+| 1 | **grouped score+select** | `not is_int8`、cache contiguous、一页一 tile、`block_topk==512`、`rows >= 56`（手写同步）/ `>=256`（auto-sync 回退）、组数 8~9 | 2（score+select，fused merge） | `_GROUPED_SEG=2048`、`GP=10`（1920 列/组）、`_GROUPED_SYNC_MIN_ROWS=56` |
+| 2 | **shared seg-sort（无 pad）** | `k==512`、`columns<=32768`、`segs<=7`、props≤96 MB | 3（score + sort + merge） | `SEGSORT_SEG=2048`、`_QSA_SEGSORT_BYTES=96 MB` |
+| 3 | **persistent_topk** | 上面两条都不满足，或 seg-sort 运行抛异常（该列宽被记入 `_TLE_TOPK_BAD_VOCAB`） | 4（score + trivial + 两级 merge） | k∈{512,1024,2048}、半段路线 grid=40 |
+
+细节：
+
+- **grouped 的组数限制是 8~9**：`group_cols = 10×192 = 1920`，`groups =
+  ceil(columns/1920)`，只有 8 或 9 才启用。生产形状 16896 = 9 组（最后一组 8 页）；
+  换成 512 页的池（columns 不变）仍是 9 组，只是 `visible` 更小。
+- **`rows>=56` 是手写同步的交叉点**：自动 sync 下 sort 还在关键路径上，要到 256 行
+  才划算；手写同步把组内排序藏到下一组 dot 后面，56 行就转正（`14` §5）。
+- **int8 永远走 2**：`_grouped_geometry` 对 `is_int8` 直接返回 None。分组版实测
+  +7%（4 字节 int32 乘积 + 每列 `k_scale` gather），见 `14` §6。
+- **8 段 / k=2048 走 3**：`segs<=7` 是共享 merge 的精确上限（`12.3`），8 段
+  （columns≈32768）由 guard 排除；k=2048 不是 512，同样落到 3/4 的回退。
+- 用 `FLAGGEMS_ASCEND_QSA_TOPK=persistent` 可强制走 3；用
+  `FLAGGEMS_ASCEND_QSA_GROUPED_SYNC=0` 可关掉手写同步（回退 auto-sync grouped）。
+
+### 11.2 逐形状数字（同一次运行，kernel 模式）
+
+`/tmp/opencode/bench_midlanes.json`；bf16 均值 **0.841**、int8 **0.967**。
+`ours` 是 kernel 时长，`spd = CANN / ours`：
+
+| rows | 池 | bf16 ours | bf16 spd | int8 ours | int8 spd |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2712 | 23.8 µs | **1.504** | 23.1 µs | **1.839** |
+| 8 | 2712 | 46.6 | 0.890 | 45.0 | **1.860** |
+| 32 | 2712 | 140.1 | 0.650 | 119.1 | 1.000 |
+| 53 | 2712 | 213.9 | 0.662 | 172.3 | 0.919 |
+| 56 | 2712 | 204.9 | 0.704 | 195.7 | 0.849 |
+| 64 | 2712 | 239.0 | 0.689 | 214.6 | 0.830 |
+| 128 | 2712 | 374.2 | 0.826 | 373.1 | 0.771 |
+| 256 | 2712 | 705.8 | 0.835 | 706.0 | 0.759 |
+| 320 | 2712 | 836.2 | 0.867 | 849.0 | 0.742 |
+| 512 | 2712 | 1323.9 | 0.847 | 1328.1 | 0.732 |
+| 32 | 512 | 132.3 | 0.663 | 123.9 | 0.974 |
+| 128 | 512 | 345.8 | 0.821 | 372.3 | 0.783 |
+| 256 | 512 | 586.0 | **0.919** | 689.9 | 0.771 |
+| 512 | 512 | 1133.0 | **0.900** | 1347.0 | 0.715 |
+
+> **这是"一个样本"，不是"真值"**：同一 commit 的前一次运行是 bf16 0.807 /
+> int8 0.951，个别形状差 10%+（本轮只改了 bf16 rows=32/53 的 lane，int8 均值
+> 却从 0.951 变成 0.967，就是漂移）。比较两个版本请用同进程交替 A/B（README §6）。
+
+弱项集中在这几档（也是下一轮的目标）：
+
+| 档位 | 现状 | 主要原因 |
+| --- | ---: | --- |
+| bf16 rows=32/53/56/64 | 0.65~0.70 | 未到 grouped 阈值；score 的固定开销 + 独立 topk |
+| int8 rows≥128 | 0.72~0.78 | topk 仍串在 score 后（451 µs），分组对 int8 +7% |
+| bf16 rows=512（小池） | 0.90 | 已接近；剩 merge + MTE1 padding |
+
+### 11.3 复现
+
+```shell
+# 逐形状（本节的数字）
+ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src pytest -q \
+    benchmark/test_qsa_select_paged_decode.py --mode=kernel \
+    --record json --output /tmp/opencode/bench.json
+
+# 单形状的 score/topk 拆分
+ASCEND_RT_VISIBLE_DEVICES=0 python docs/qsa_tutorials/assets/qsa_decode_profile.py \
+    --rows 512 --timing --device-timing
+
+# 功能回归（decode 140 passed / 13 skipped）
+ASCEND_RT_VISIBLE_DEVICES=0 pytest -q tests/test_qsa_select_paged_decode.py
+```

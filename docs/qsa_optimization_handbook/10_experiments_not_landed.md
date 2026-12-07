@@ -95,6 +95,44 @@ decode 的宽度固定是 5 段，所以这条融合只能停在 4 段的原型�
 
 ---
 
+### 10.3.1 手写流水的代码示例
+
+想做的形态（两页 K 乒乓 + 一条 cube→vector 事件）：
+
+```python
+@triton.jit
+def score_pipelined(Q, K, Table, Visible, Out, ...):
+    kb0 = tle.dsa.alloc([BLOCK_N, 128], K.dtype.element_ty, tle.dsa.ascend.L1)
+    kb1 = tle.dsa.alloc([BLOCK_N, 128], K.dtype.element_ty, tle.dsa.ascend.L1)
+    prod = tle.dsa.alloc([PAD_HEADS, BLOCK_N], tl.float32, tle.dsa.ascend.UB)
+    for row in range(tl.program_id(0), ROWS, tl.num_programs(0)):
+        q = tl.load(Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :], ...)
+        for tile in tl.range(...):
+            buf = kb0 if tile % 2 == 0 else kb1          # 乒乓
+            with tle.scope(core_mode="cube"):
+                tle.dsa.copy(kp, buf, [BLOCK_N, 128])     # 下一页的 K
+                tl.dot(q, tl.trans(tle.dsa.to_tensor(buf)))  # 当前页的 dot
+                tle.dsa.to_buffer(prod, bind_buffer=prod)
+            sync_block_set("cube", "vector", 1, PIPE.PIPE_FIX, PIPE.PIPE_S)
+            sync_block_wait("cube", "vector", 1, PIPE.PIPE_FIX, PIPE.PIPE_S)
+            with tle.scope(core_mode="vector"):
+                p = tle.dsa.to_tensor(prod, writable=False)
+                tl.store(Out + ..., tl.sum(tl.maximum(p, 0.0), axis=0))
+            sync_block_set("vector", "cube", 2, PIPE.PIPE_MTE3, PIPE.PIPE_S)
+```
+
+落地时依次撞到三件事（都有实测）：
+
+1. **`sync_block_*` 编不过**：CANN 9.2.1 的 `bishengir-opt` 解析不了 FlagTree 为它生成的
+   bytecode（见 `12`）；只有 `PATCH_V4=1` 才能编过（见 `12`）。
+2. **编过也不赚**：把 relu/sum/store 包进 vector scope，64 页微基准 15.7→11.3us，
+   但真实 decode kernel 14 shape 均值 **0.567→0.555**（中性/略降）。
+3. **真正的差距不在这里**：CANN 的 AIV vec 占 36.7%，我们只有 7%——我们每页的向量
+   尾巴太短，把它"藏"到 cube 后面省不出时间；CANN 是把**整个选择阶段**放到 AIV 上
+   与 AIC 的 score 并行，而不是只藏一个 epilogue。
+
+---
+
 ## 10.4 TensorView（gather view）
 
 **想法**：一次 gather 多个物理页喂给 dot，减少页表标量访问和 page 循环。
@@ -110,11 +148,32 @@ decode 的宽度固定是 5 段，所以这条融合只能停在 4 段的原型�
 
 再加一条量级判断：32 KB 的 gather+dot 是 **6.5 µs**，同样数据的连续 load+dot 是
 **1.9 µs**——每次 gather 约 **4.6 µs** 固定开销；而现状逐页 affine load 折合
-**~35 ns/页**。even 如果编译器修好 cbuf，也要"一次 gather 覆盖几十页"才摊薄，
+**~35 ns/页**。即使编译器修好 cbuf，也要"一次 gather 覆盖几十页"才摊薄，
 而 bf16 一页 48 KB、UB 只放得下 2~3 页。
 
 **可泛化的教训**：gather 类原语的收益 = "省下的标量/描述符" − "每次 gather 的固定开销"；
 在"每页很小、次数很多"的场景（decode）里通常不划算。
+
+---
+
+### 10.4.1 TensorView 的代码示例
+
+三种形态都试过（`tle` 的 gather/描述符视图）：
+
+```python
+# 形态 A：两页一次 dot，N = 384（非 2 的幂）
+keys = gather_pages(K, pages=[p, p + 1]).reshape([2, 192, 128]).reshape([384, 128])
+prod = tl.dot(q, tl.trans(keys))        # N=384 -> ConvertLinalgIRToBinary 失败
+
+# 形态 B：两页各取 64 列，N = 128（能编，maxdiff 7.6e-6）
+# 形态 C：扁平 gather [512, 128]，N = 512
+prod = tl.dot(q, tl.trans(keys))        # 'expected cbuf, but provided ub'
+```
+
+量级判断：32 KB 的 gather+dot 是 **6.5us**，同数据连续 load+dot 是 **1.9us**，
+即每次 gather 约 **4.6us** 固定开销；而现状逐页 affine load 折合 **~35ns/页**。
+bf16 一页 48KB，UB 只放得下 2~3 页——一次 gather 覆盖不了足够多的页来摊薄，
+所以在 decode 这种"页多、页小"的形态里不成立。
 
 ---
 
@@ -293,21 +352,18 @@ int8 分组的 2 字节中间表示"的备用方案。
 > 这一格随每次改动刷新；数值来自 `benchmark/qsa_cann_ascend_baseline.py` 的
 > 14 个 shape、kernel 模式、算术平均。
 
-| | 会话开始时 | 现在 | 相对提升 |
-| --- | ---: | ---: | ---: |
-| decode bf16 | 0.638 | **0.724** | **+13.5%** |
-| decode int8 | 0.716 | **0.891** | **+24.4%** |
+| | 会话开始时 | 2026-12-05 | 2026-12-07 | 累计 |
+| --- | ---: | ---: | ---: | ---: |
+| decode bf16 | 0.638 | 0.724 | **0.841** | **+31.8%** |
+| decode int8 | 0.716 | 0.891 | **0.967** | **+35.1%** |
 
-分解（乘法关系已核对）：`0.638 × 1.038（dot M）× 1.031（流水重扫）= 0.683`、
-`0.716 × 1.105 × 1.032 = 0.816`（实测 0.810，在 ±1% 漂移内）。
+> 绝对均值有 ±5~12% 的跑间漂移；2026-12-07 的列只是一次样本，逐形状和 A/B
+> 归因见 `13` §11 与 `14`。这一格现在只用来回答"总共走了多远"。
 
-各档参考（bf16 / int8，rows=512 的两个池）：0.643/0.570 与 0.604/0.586 量级，
-即**大 batch 我们仍是 CANN 的 0.57~0.64 倍**——差距的大头是"选择是独立阶段"
-（见 `11`），不是 score。
-
-> 2026-12-05 追加：int8 的内页无 mask 载入（`bf6c5ac`）和 rows>64 的共享 segsort
-> 直调（`14d4579`）之后，Decode kernel 均值到 **bf16 0.724 / int8 0.891**。
-> 上面那句"分解"是上一段的归因，不再适用于当前数值。
+早期几笔的乘法归因（当时核对过）：`0.638 × 1.038（dot M）× 1.031（流水重扫）
+= 0.683`、`0.716 × 1.105 × 1.032 = 0.816`。之后的涨幅主要来自：bf16 分组
+（`14`，大档 −18~−23%）、两者的 pad-free 路由（小档 −10%）、页 lane 的
+cap/中档规则（rows=1 −13~−16%）。
 
 ## 10.10 host 双流（score 与 topk 重叠）
 
@@ -345,61 +401,6 @@ cur.wait_stream(s0); cur.wait_stream(s1)
 的并行，不是多流并发；`10.1` 才是唯一对的方向。完整账本见 `13` §6。
 
 ---
-
-### 10.3.1 手写流水的代码示例
-
-想做的形态（两页 K 乒乓 + 一条 cube→vector 事件）：
-
-```python
-@triton.jit
-def score_pipelined(Q, K, Table, Visible, Out, ...):
-    kb0 = tle.dsa.alloc([BLOCK_N, 128], K.dtype.element_ty, tle.dsa.ascend.L1)
-    kb1 = tle.dsa.alloc([BLOCK_N, 128], K.dtype.element_ty, tle.dsa.ascend.L1)
-    prod = tle.dsa.alloc([PAD_HEADS, BLOCK_N], tl.float32, tle.dsa.ascend.UB)
-    for row in range(tl.program_id(0), ROWS, tl.num_programs(0)):
-        q = tl.load(Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :], ...)
-        for tile in tl.range(...):
-            buf = kb0 if tile % 2 == 0 else kb1          # 乒乓
-            with tle.scope(core_mode="cube"):
-                tle.dsa.copy(kp, buf, [BLOCK_N, 128])     # 下一页的 K
-                tl.dot(q, tl.trans(tle.dsa.to_tensor(buf)))  # 当前页的 dot
-                tle.dsa.to_buffer(prod, bind_buffer=prod)
-            sync_block_set("cube", "vector", 1, PIPE.PIPE_FIX, PIPE.PIPE_S)
-            sync_block_wait("cube", "vector", 1, PIPE.PIPE_FIX, PIPE.PIPE_S)
-            with tle.scope(core_mode="vector"):
-                p = tle.dsa.to_tensor(prod, writable=False)
-                tl.store(Out + ..., tl.sum(tl.maximum(p, 0.0), axis=0))
-            sync_block_set("vector", "cube", 2, PIPE.PIPE_MTE3, PIPE.PIPE_S)
-```
-
-落地时依次撞到三件事（都有实测）：
-
-1. **`sync_block_*` 编不过**：CANN 9.2.1 的 `bishengir-opt` 解析不了 FlagTree 为它生成的
-   bytecode（见 `12`）；只有 `PATCH_V4=1` 才能编过（见 `12`）。
-2. **编过也不赚**：把 relu/sum/store 包进 vector scope，64 页微基准 15.7→11.3us，
-   但真实 decode kernel 14 shape 均值 **0.567→0.555**（中性/略降）。
-3. **真正的差距不在这里**：CANN 的 AIV vec 占 36.7%，我们只有 7%——我们每页的向量
-   尾巴太短，把它"藏"到 cube 后面省不出时间；CANN 是把**整个选择阶段**放到 AIV 上
-   与 AIC 的 score 并行，而不是只藏一个 epilogue。
-
-### 10.4.1 TensorView 的代码示例
-
-三种形态都试过（`tle` 的 gather/描述符视图）：
-
-```python
-# 形态 A：两页一次 dot，N = 384（非 2 的幂）
-keys = gather_pages(K, pages=[p, p + 1]).reshape([2, 192, 128]).reshape([384, 128])
-prod = tl.dot(q, tl.trans(keys))        # N=384 -> ConvertLinalgIRToBinary 失败
-
-# 形态 B：两页各取 64 列，N = 128（能编，maxdiff 7.6e-6）
-# 形态 C：扁平 gather [512, 128]，N = 512
-prod = tl.dot(q, tl.trans(keys))        # 'expected cbuf, but provided ub'
-```
-
-量级判断：32 KB 的 gather+dot 是 **6.5us**，同数据连续 load+dot 是 **1.9us**，
-即每次 gather 约 **4.6us** 固定开销；而现状逐页 affine load 折合 **~35ns/页**。
-bf16 一页 48KB，UB 只放得下 2~3 页——一次 gather 覆盖不了足够多的页来摊薄，
-所以在 decode 这种"页多、页小"的形态里不成立。
 
 ## 10.11 两页一次 dot（N=512，省一半页循环标量）
 
@@ -591,15 +592,11 @@ persistent_topk 在这条路上直接 vector core fault：
 - TLE 的**同步**和**自定义算子**在本机都能用；之前"完全不可用"的结论只对
   `dsa.alloc(UB)` 那一种写法成立（`12.1`）；
 - 单 buffer 的 L1 copy 只值 **~2%**，双 buffer 没有额外收益；后端编译选项全是噪声；
-- **分组融合已接进生产**（bf16，rows ≥ 256）：自动 sync 下把 score+select 从
-  1588 → 1509 µs（−5%）；真正的重叠需要手写同步（−15%）+ `PATCH_V4`；
-- 生产化需要做的事（按顺序）：
-  1. 在 `qsa_select_paged_decode` 里加"分组"分支：GM workspace
-     `[rows, 4, columns]`（bf16 2 字节 / int8 4 字节 int32），组宽 1920 列；
-  2. 保留现有的逐页 epilogue 作为 `visible` 很小、或 workspace 申请失败时的回退；
-  3. int8 用 int32 乘积 + `q_scale`/`k_scale` 在组内 reduce 时乘（比 bf16 更精确）；
-  4. merge 用两段式（`merge_pairs` + `merge_final`，都 ≤4 路），或等共享 kernel
-     支持 8 路以上；
-  5. 端到端 A/B（14 shape × bf16/int8）后再决定是否替换默认路径。
-- 风险：workspace 多 34 MB/卡；`sort_1d_pack` + 组内 reduce 的 UB 余量很紧
-  （2048 宽时约 160 KiB），改 tile 时要重新量。
+- **分组融合已接进生产**（bf16，rows ≥ 56 手写同步 / ≥256 auto-sync）：
+  自动 sync 下把 score+select 从 1588 → 1509 µs（−5%）；手写同步 + `PATCH_V4`
+  后 rows=512 到 1317 µs（−18%），小池 −22.6%。完整实现、回退和数据见 `14`；
+- **int8 的分组版已实现但未启用**：结果精确，但 +7%（4 字节 int32 乘积 +
+  `k_scale` gather）。要转正需要 2 字节中间表示（fixpipe/AscendC，`10.6`）；
+- 风险与现状：workspace 约 72 MiB/卡（rows=512，9 组×4 头×2048）；
+  `sort_1d_pack` + 组内 reduce 的 UB 余量很紧（2048 宽时约 160 KiB），
+  改 tile / 组宽时要重新量。

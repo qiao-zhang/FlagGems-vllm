@@ -40,6 +40,8 @@ _SCORE_UNROLL = 4              # bf16：4 仍然最好（8 会 +25%）
 _SCORE_UNROLL_INT8 = 8         # int8：tile 只有 32 KiB、epilogue 更重，8 才够
 _SCORE_NUM_STAGES = 1          # 显式给 1（默认 2 更慢）
 _SCORE_PAGE_LANES = 2          # bf16；int8 rows>=256 用 1（见 02）
+_SCORE_MID_LANES = 3           # bf16 且 cores<=rows<56（2026-12-07，见 02）
+_SCORE_SMALL_GRID_CAP = 8      # rows<cores 时页 lane 的上限（见 02）
 _SCORE_NUM_WARPS = 4           # 重扫 1/2/4/8：噪声级，不动
 ```
 

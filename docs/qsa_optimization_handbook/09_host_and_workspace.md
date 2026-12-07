@@ -30,20 +30,35 @@ def _get_logits(rows, columns, device, slack=0):
 prefill rows=1 −38 µs、rows=8 −34 µs。固定 shape 的 operator benchmark 有 ±5~8% 波动，
 看不出这点差异，所以用隔离测量。
 
-## 2. top-k 路由阈值（rows ≤ 64 走 TLE segsort）
+## 2. top-k 路由：现在是"三条路 + 回退"，不是一个行数阈值
 
 ```python
-_TLE_TOPK_MAX_ROWS = 64
-if rows <= _TLE_TOPK_MAX_ROWS and _tle_topk_safe(columns):
-    # 短行：用 top_k_per_row_prefill 的 segsort（3 个 launch，含 pad）
-    _tle_top_k_with_ranges(logits, row_starts, out, rows, columns, k)
+# 1) bf16 大档：选择融进 score kernel（见 14）
+if _grouped_geometry(...) is not None:
+    _run_grouped_score_select(...)          # grouped + 1 个 fused merge
+    return
+
+# 2) 其余情况：QSA 私有直调共享 seg-sort（无 pad，2 个 launch）
+geom = _segsort_geometry(rows, columns, block_topk)   # k==512、segs<=7、props<=96MB
+if geom is not None:
+    _run_segsort_nopad(logits, visible, out, rows, columns, topk, geom)
 else:
-    persistent_topk(logits, visible, out, workspace, k, columns)   # 宽 batch
+    persistent_topk(...)                    # 3) 回退：k 不是 512 / 8 段 / 超大
 ```
 
-数据：同一形状下 with_ranges+segsort 比 persistent_topk **快 1.4~1.5×**
-（64 行 0.076 vs 0.113 ms，columns=16896，k=512，集合一致）。
-超过 64 行时它的路由会切到 ~11 个 launch 的 threshold 管线（更慢），所以分界设在 64。
+早先的分界是"rows ≤ 64 走 TLE、>64 走 persistent"，因为共享管线在 >64 会切到
+~11 个 launch 的 threshold。现在 QSA 直接调 `_run_segsort_nopad`（不经过那条
+threshold 路由），所以 rows>64 也走 segsort：
+
+| topk-only（columns=16896，k=512） | persistent | 共享 segsort（无 pad） |
+| --- | ---: | ---: |
+| rows=128 | 186 µs | **126 µs** |
+| rows=512 | 574 µs | **452 µs** |
+
+数据：同一形状下 segsort 比 persistent_topk **快 1.4~1.5×**；整算子 kernel 均值
+bf16 0.692→0.724、int8 0.854→0.891（`14d4579` 时的数字）。去 pad 之后小 batch
+再快 10%（rows=8 19.6→17.6 µs，`9147246`）。8 段（columns≈32768）和 k≠512 仍然
+回退 persistent（`07` §9）。
 
 ## 3. 设备索引归一化 + 核数探测
 
