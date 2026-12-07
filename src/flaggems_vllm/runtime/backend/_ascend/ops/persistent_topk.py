@@ -622,23 +622,9 @@ def _persistent_topk_segmerge(
 # merge_exhaust_sort4 makes the vector core fault (507035) on this stack.
 # ---------------------------------------------------------------------------
 
-# Full-segment route (k == 512), measured on 910B4 at columns=16896:
-#   rows   40 CTAs    200 CTAs
-#      8     19.7 us    39.4 us   (200 only adds empty waves)
-#     32     43.3       58.4
-#     64     78.0       79.8
-#    128    144.4      129.3
-#    256    271.5      230.7
-#    320    337.2      291.1
-#    512    533.2      457.3
-# so the wide grid is gated on the batch size.  The k>1024 half route keeps
-# 40: its merge level holds 128 KiB UB per CTA (no co-residency) and a wider
-# grid measured +9..+85% there.  No public signature changes: the grid is
-# chosen inside the two functions from the batch size / k they already have.
-_PSEGMERGE_GRID = 200
-_PSEGMERGE_GRID_SMALL = 40
-_PSEGMERGE_SMALL_ROWS = 128
-_PSEGMERGE_GRID_HALF = 40
+# The PR version keeps the original 40-CTA grid; the half route holds 128 KiB
+# UB per CTA, so a wider grid is not used here.
+_PSEGMERGE_GRID = 40
 _PSEGMERGE_FANOUT = 4
 _PSEGMERGE_PROP_BUDGET = 32768  # max rows * segments kept in the proposal buffer
 _PSEGMERGE_BYTE_BUDGET = 2 << 30
@@ -796,8 +782,6 @@ def _psegmerge_batch_rows(segs: int, k: int) -> int:
 
 def _merge_segments(props, counts, output, k):
     num_rows, segs = counts.shape
-    wide = k == _SEGMERGE_K and num_rows >= _PSEGMERGE_SMALL_ROWS
-    grid = _PSEGMERGE_GRID if wide else _PSEGMERGE_GRID_SMALL
     first_groups = (segs + _PSEGMERGE_FANOUT - 1) // _PSEGMERGE_FANOUT
     buf_a = torch.empty(
         (num_rows, first_groups, 2 * k), device=props.device, dtype=torch.float32
@@ -812,7 +796,7 @@ def _merge_segments(props, counts, output, k):
         ngrp = (nsrc + _PSEGMERGE_FANOUT - 1) // _PSEGMERGE_FANOUT
         dst = buf_a if use_a else buf_b
         nv_dst = nv_a if use_a else nv_b
-        _psegmerge_merge_level[(grid,)](
+        _psegmerge_merge_level[(_PSEGMERGE_GRID,)](
             cur,
             nv_cur,
             dst,
@@ -821,11 +805,11 @@ def _merge_segments(props, counts, output, k):
             ngrp,
             num_rows * ngrp,
             TOPK=k,
-            GRID=grid,
+            GRID=_PSEGMERGE_GRID,
             multibuffer=False,
         )
         cur, nv_cur, nsrc, use_a = dst, nv_dst, ngrp, not use_a
-    _psegmerge_merge_level[(grid,)](
+    _psegmerge_merge_level[(_PSEGMERGE_GRID,)](
         cur,
         nv_cur,
         output,
@@ -834,7 +818,7 @@ def _merge_segments(props, counts, output, k):
         1,
         num_rows,
         TOPK=k,
-        GRID=grid,
+        GRID=_PSEGMERGE_GRID,
         FINAL=True,
         multibuffer=False,
     )
@@ -864,7 +848,7 @@ def _persistent_topk_segmerge_persistent_half(
         (num_rows, segs, 2 * k), device=logits.device, dtype=torch.float32
     )
     sort_impl, tmp_sz = _segmerge_sort_config(half_len, k)
-    _psegmerge_seg_sort[(_PSEGMERGE_GRID_HALF,)](
+    _psegmerge_seg_sort[(_PSEGMERGE_GRID,)](
         logits,
         seq_lens,
         props,
@@ -876,11 +860,11 @@ def _persistent_topk_segmerge_persistent_half(
         halves,
         TOPK=k,
         SEG=half_len,
-        GRID=_PSEGMERGE_GRID_HALF,
+        GRID=_PSEGMERGE_GRID,
         TMP_SZ=tmp_sz,
         SORT_IMPL=sort_impl,
     )
-    _psegmerge_merge_level[(_PSEGMERGE_GRID_HALF,)](
+    _psegmerge_merge_level[(_PSEGMERGE_GRID,)](
         props,
         nv_half,
         seg_props,
@@ -889,7 +873,7 @@ def _persistent_topk_segmerge_persistent_half(
         segs,
         num_rows * segs,
         TOPK=k,
-        GRID=_PSEGMERGE_GRID_HALF,
+        GRID=_PSEGMERGE_GRID,
         FANOUT=2,
         multibuffer=False,
     )
@@ -914,10 +898,7 @@ def _persistent_topk_segmerge_persistent(
     )
     nv_props = torch.empty((num_rows, segs), device=logits.device, dtype=torch.int32)
     sort_impl, tmp_sz = _segmerge_sort_config(_SEGMERGE_SEG, k)
-    grid = (
-        _PSEGMERGE_GRID if num_rows >= _PSEGMERGE_SMALL_ROWS else _PSEGMERGE_GRID_SMALL
-    )
-    _psegmerge_seg_sort[(grid,)](
+    _psegmerge_seg_sort[(_PSEGMERGE_GRID,)](
         logits,
         seq_lens,
         props,
@@ -929,7 +910,7 @@ def _persistent_topk_segmerge_persistent(
         segs,
         TOPK=k,
         SEG=_SEGMERGE_SEG,
-        GRID=grid,
+        GRID=_PSEGMERGE_GRID,
         TMP_SZ=tmp_sz,
         SORT_IMPL=sort_impl,
     )
