@@ -638,19 +638,26 @@ aicore exception: The VEC instruction parameter is invalid
 
 | 做法 | 结果 |
 | --- | --- |
-| 每行 `tile_pipe_barrier(PIPE_MTE3)` | PIPE enum 不能 `int()`，编译回退到 auto-sync |
-| 每行 `sync_block_all("all", 0)` | 是 grid-wide 屏障，宽 batch 直接 aicore timeout |
+| 每行 `tile_pipe_barrier(PIPE_MTE3)`（传 enum） | `int()` 失败，编译回退 auto-sync |
+| 每行 `tile_pipe_barrier(PIPE_MTE3.value)` | 编译通过，仍 VEC fault（256/512） |
+| 每行 `tile_pipe_barrier(PIPE_ALL.value)` | 编译通过，仍 VEC fault（256/2712） |
+| 用 `tl.split` + bitcast 替换 `unpack_sort` | 仍 VEC fault（512/512） |
+| 每行 `sync_block_all("all", 0)` | grid-wide 屏障，宽 batch timeout |
 | 每行 `debug_barrier(SYNC_IN_VF.VV_ALL)` | 不复现修复（仍 VEC fault） |
-| 两阶段：先打分全部行，再一次 barrier，再统一 merge | barrier 的可用形态仍未找到 |
-| 同核 `sync_block_set("vector","vector",...)` | API 明确只支持 cube↔vector，编译报错 |
+| 两阶段：先打分全部行，一次 barrier，再统一 merge | barrier 的可用形态仍未找到 |
+| 同核 `sync_block_set("vector","vector",...)` | API 只支持 cube↔vector，编译报错 |
 
-**判断**：最可疑的是 `unpack_sort` 作用在普通 `tl.load` 张量上——isolation 能跑，
-但在完整 sweep 的 UB 调度下会产生非法的 VEC 参数；其次是同 kernel 内 MTE3
-store → MTE2 load 的栅栏没有正确表达。要修需要：
+**判断**：两个最可疑的方向都被排除了——不是 `unpack_sort`（换成 `tl.split` 位运算
+仍 fault），也不是简单的 MTE3 store → MTE2 load 顺序（PIPE_MTE3/PIPE_ALL barrier
+都编译通过且仍 fault）。剩下的可能：
 
-1. 用 TLE buffer 做 unpack——但 `dot + dsa.alloc(UB)` 会 `Unknown PIPE`（`12.1`）；
-2. 或按 packed 编码用位运算手工 unpack（要先确认编码格式）；
-3. 或把 merge 留在独立 kernel（当前默认）。
+1. `sort_1d_pack` 与 `merge_exhaust_sort4` 在同一个 kernel 里共享/冲突了内部 UB
+   scratch，编译器没有把它们当两个独立的 buffer 生命周期；
+2. 或者 merge 自定义算子不能跟在 grouped sort 的向量流水后面（需要全新的 kernel）。
+
+要验证只能进 AscendC/custom op，或者接受"merge 独立 kernel"（当前默认）。
+按 packed 编码手工 unpack 是可行的（`tl.split` 已验证与 `unpack_sort` 逐位一致），
+但它不是 fault 的根因。
 
 结论：**不把 flaky 路径带进默认**。融合代码已移除，隔离 A/B 的数据留在这里，
-以后换编译器/找到正确的栅栏或 unpack 方式时可以再试。
+以后换编译器/能控制 sort+merge 的 scratch 时可以再试。

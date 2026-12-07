@@ -296,10 +296,12 @@ benchmark（同一次运行）：bf16 均值 **0.841 → 0.894**；int8 不走�
 归并 + unpack，256/2712 −3.1%、512/2712 −5.9%、512/512 −9.4%。但整轮 sweep
 （14 shape × 多 dtype，同一进程）会在 256/320 行间歇触发
 `aicore exception: VEC instruction parameter is invalid`；关掉融合后同一 sweep
-14/14 通过。试过 `PIPE_ALL`/`PIPE_MTE3` barrier（编译回退或超时）、
-`debug_barrier(VV_ALL)`（不复现修复）、以及 per-row barrier（慢 30%），都没有
-拿到"既正确又快"的形态。为避免把 flaky 路径带进默认，融合代码已移除；
-详细记录和下一步排查方向在 `10_experiments_not_landed.md` §10.12.5。
+14/14 通过。试过 `PIPE_MTE3.value`/`PIPE_ALL.value` barrier（编译通过但仍
+fault）、`sync_block_all`（grid-wide，timeout）、`debug_barrier(VV_ALL)`（不修
+复），以及把 `unpack_sort` 换成 `tl.split` 位运算（仍 fault）。问题更像
+`sort_1d_pack` 与 `merge_exhaust_sort4` 在同一 kernel 里冲突 UB scratch，而不是
+unpack 或简单的 store→load 顺序。为避免把 flaky 路径带进默认，融合代码已移除；
+详细记录在 `10_experiments_not_landed.md` §10.12.5。
 
 ## 6. int8 为什么不启用
 
