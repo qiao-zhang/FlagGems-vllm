@@ -139,6 +139,12 @@ _SCORE_PAGE_LANES = 2
 # sits at 256.  bf16 keeps two lanes (-3.5% at 512 otherwise).
 _SCORE_PAGE_LANES_INT8 = 1
 _SCORE_INT8_ONE_LANE_ROWS = 256
+# Page lanes for batches smaller than the cube-core count (rows < cores).
+# The historical split is ``cores // rows``, which gives rows=1 twenty CTAs of
+# ~4 pages each; the per-program fixed cost then dominates (measured rows=1:
+# 20 lanes 32.9 us vs 5..8 lanes 26.0 us for int8, 29.7 vs 25.5 for bf16).
+# Cap the lane count instead; rows >= cores is unaffected.
+_SCORE_SMALL_GRID_CAP = 8
 
 # ---------------------------------------------------------------------------
 # Grouped score+select (bf16)
@@ -1481,7 +1487,11 @@ def qsa_select_paged_decode(
         lanes = _SCORE_PAGE_LANES
         if is_int8 and rows >= _SCORE_INT8_ONE_LANE_ROWS:
             lanes = _SCORE_PAGE_LANES_INT8
-        grid1 = lanes if rows >= cores else max(1, cores // grid0)
+        grid1 = (
+            lanes
+            if rows >= cores
+            else max(1, min(_SCORE_SMALL_GRID_CAP, cores // grid0))
+        )
         grid = (grid0, grid1)
         _qsa_mqa_paged_score_page_kernel[grid](
             q,

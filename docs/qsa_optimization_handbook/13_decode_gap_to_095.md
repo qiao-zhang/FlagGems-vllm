@@ -420,6 +420,23 @@ slack**（`_get_logits(..., slack=seg_len)`），sort kernel 传 `pad_rows=0`，
 > persistent——测试仍然全绿（persistent 也正确），但性能数字其实是 persistent 的。
 > 现在已补回，并在 A/B 里加了"选择逐行相同"的校验。
 
+### 10.4.4 小 batch 的页 lane 上限（rows < cores，已落地）
+
+原先 `rows < cores` 时 `grid1 = cores // rows`：rows=1 会开 **20 个 CTA，每个只分到
+~4 页**，per-program 固定开销（q 载入、页表基址、循环建立）占了大头。改成
+`grid1 = min(8, cores // rows)`：
+
+| rows | 旧（cores//rows） | 新（cap 8） | 差（同进程） |
+| ---: | ---: | ---: | ---: |
+| 1 (bf16) | 28.1 µs | 24.3 | **−13.4%** |
+| 1 (int8) | 28.0 | 23.5 | **−16.0%** |
+| 2 (bf16/int8) | 31.9 / 34.1 | 30.3 / 31.7 | −4.8% / −7.1% |
+| 4 / 8 | — | — | −0.4%~+0.4%（噪声） |
+
+benchmark 里 rows=1 的 int8 从 29.1 → 24.2 µs（speedup 1.548 → 1.789），int8 均值
+0.938 → **0.951**；bf16 均值在 0.807~0.812 之间波动（rows≥4 的形状与本次改动无关，
+跑间漂移就有 ±5~10%），以同进程 A/B 为准。
+
 ### 10.5 现在还剩什么
 
 1. **merge ~7~10%**：grid 调到 −15%、两级已合成一个 kernel（再省 0.4~4%），
