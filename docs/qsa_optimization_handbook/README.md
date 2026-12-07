@@ -37,12 +37,11 @@ score[row, c] = ( Σ_h relu( q[row,h] · k[c] ) * w[h] ) / sqrt(D)
 
 ---
 
-## 2. 当前性能与路由（2026-12-07，融合 merge 后）
+## 2. 当前性能与路由（2026-12-07，`ba56ca0`）
 
-14 个 benchmark shape（kernel 模式、算术平均）：**bf16 0.901、int8 0.964**。
-最近几次完整运行的均值是 bf16 0.807 / 0.841 / 0.866 / 0.894 / 0.901、int8 0.951 /
-0.967 / 0.959 / 0.964（另一次 int8 0.994，没有改代码）——同一 commit 未改动的形状
-也会有 ±5~12% 的漂移，**绝对均值只作趋势，
+14 个 benchmark shape（kernel 模式、算术平均）：**bf16 0.894、int8 0.964**。
+最近几次完整运行的均值是 bf16 0.807 / 0.841 / 0.866 / 0.894、int8 0.951 / 0.967 /
+0.959 / 0.964——同一 commit 未改动的形状也会有 ±5~12% 的漂移，**绝对均值只作趋势，
 结论一律以同进程 A/B 为准**（纪律见 §6）。逐形状的数字与路由见
 `13_decode_gap_to_095.md` §11。
 
@@ -50,21 +49,24 @@ decode，rows=512、columns=16896（88 页 × 192）、k=512，**kernel 模式**
 
 | 路径 | 组成 | 合计 | 备注 |
 | --- | --- | ---: | --- |
-| bf16（grouped，默认） | rows≥256：grouped kernel（score + 组内 sort + 两级 merge） | 1202~1250 µs | 1 个 launch，融合 merge |
-| bf16（grouped） | rows 8~255（以 128 行为例）：grouped 326~361 µs + merge 43~56 µs | 369~379 µs | 2 条组 lane，2 个 launch |
+| bf16（grouped，默认） | grouped kernel（score + 组内 sort）1197~1247 µs + merge 95~110 µs | 1305~1395 µs | rows≥8 走这条，2 条组 lane |
 | bf16（旧路径，对照） | score 1137 µs + topk 478 µs | 1615 µs | grouped 的收益来源 |
 | int8（旧路径） | score 925 µs + topk 451 µs | 1376 µs | 分组版对 int8 +7%，未启用 |
 
 小 batch 的另一种拆法（rows=32）：grouped kernel 114 µs（比旧 score 的 95 µs
 慢 19%）+ merge 21 µs = 135 µs，但省掉了 50 µs 的 topk，整算子仍比旧路径的
-145 µs 快约 10%。
+145 µs 快约 10%。rows≤48 还会按波次效率在 2/3 条组 lane 之间选（rows=12/32
+更快，53/64 固定 2）。
+
+> 2026-12-07 还试过把 merge 融进 grouped kernel（rows≥256，1 个 launch）：
+> 隔离 A/B 有 −3~−9%，但整轮 sweep 会间歇触发 aicore VEC fault，已移除。
+> 记录见 `10_experiments_not_landed.md` §10.12.5。
 
 路由表（`is_int8`、行数、几何决定）：
 
 | 条件 | score | 选择 | launch 数 |
 | --- | --- | --- | ---: |
-| bf16，rows ≥ 256，contiguous，一页一 tile，k=512 | grouped kernel（cube 写乘积，vector 组内求和+排序，1 条组 lane） | 同 kernel 内两级 merge + unpack | **1** |
-| bf16，rows 8~255 | grouped kernel（2 条组 lane） | 同 kernel + 1 个 fused merge | 2 |
+| bf16，rows ≥ 8，contiguous，一页一 tile，k=512 | grouped kernel（cube 写乘积，vector 组内求和+排序，2 条组 lane） | 同 kernel + 1 个 fused merge | 2 |
 | bf16，rows < 8 | 逐页 score | shared seg-sort（**无 pad**，sort+merge） | 3 |
 | int8（任意行数） | 逐页 score | shared seg-sort（无 pad） | 3 |
 | 几何不安全（columns>32768、segs>7、props>96MB、k≠512）或运行异常 | 逐页 score | `persistent_topk` 回退 | 4 |
@@ -94,7 +96,7 @@ grouped kernel 的瓶颈（msprof，rows=512，bf16，详见 `13` §10.2）：
 
 | # | 技术 | 一句话收益 | 文档 |
 | --- | --- | --- | --- |
-| 1 | 分组 score+select（cube 写乘积、vector 组内排序，2 条组 lane，rows≥256 融合 merge，手写同步 + v4 补丁） | rows=512 −18~−25%；bf16 均值 0.841→**0.901** | `14_grouped_score_select.md` |
+| 1 | 分组 score+select（cube 写乘积、vector 组内排序，2/3 条组 lane，手写同步 + v4 补丁） | rows=512 −18~−23%；bf16 均值 0.841→**0.896** | `14_grouped_score_select.md` |
 | 2 | dot 的 M 只补到真实 head 数 | decode score int8 −12%、bf16 −3.4%；prefill 1.02×/1.08× | `04_dot_m_padding.md` |
 | 3 | 页对齐 tile（BLOCK_N=256，一页一次 dot） | score 约 1.7~1.9× | `01_work_item_and_page_tiling.md` |
 | 4 | 行作为工作项 + 页 lane 划分（含小 batch cap 8、中档 3 条） | rows=1 −13~−16%，rows=32/53 −4.5~−5.1% | `02_parallel_shape.md` |

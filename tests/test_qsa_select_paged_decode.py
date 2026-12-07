@@ -400,43 +400,37 @@ def test_qsa_select_paged_decode_grouped_eight_groups(monkeypatch):
 
 @pytest.mark.qsa_select_paged_decode
 @pytest.mark.skipif(device != "npu", reason="Ascend grouped path")
-def test_qsa_select_paged_decode_grouped_fused_merge(monkeypatch):
-    """The fused merge runs inside the grouped kernel, not as a second launch.
+def test_qsa_select_paged_decode_grouped_three_lanes(monkeypatch):
+    """Small grouped batches can use three group lanes when they fill a wave.
 
-    Force the fused path on a small batch so the test stays cheap, then assert
-    the standalone merge kernel was never called and the selection is right.
+    rows=24 gives 72 tasks / 4 waves (90%) vs 48 / 3 (80%), so the host helper
+    picks three; rows=64 stays at two.  Run the 24-row shape through the
+    grouped path and check the selection.
     """
     import importlib
 
     mod = importlib.import_module(
         "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
     )
-    if not mod._GROUPED_ENABLED or not mod._grouped_manual_sync():
-        pytest.skip("hand-synced grouped path unavailable in this build")
-    monkeypatch.setattr(mod, "_grouped_min_rows", lambda: 1)
-    monkeypatch.setattr(mod, "_GROUPED_FUSE_MIN_ROWS", 1)
-    merge_calls = []
-
-    def counted_merge(*args, **kwargs):
-        merge_calls.append(1)
-
-    monkeypatch.setattr(mod, "_qsa_grouped_merge_kernel", counted_merge)
+    if not mod._GROUPED_ENABLED:
+        pytest.skip("TLE custom ops unavailable in this build")
+    assert mod._grouped_gsplit(24, 20) == 3
+    assert mod._grouped_gsplit(64, 20) == 2
     token_topk, compress_ratio = 2048, 4
     block_topk = token_topk // compress_ratio
     args = make_inputs(
-        8,
+        24,
         1,
         4,
         88,
         token_topk,
         compress_ratio,
         torch.bfloat16,
-        seed=2468,
+        seed=1357,
         page_size=192,
         num_blocks=2712,
     )
     qsa_select_paged_decode(*args)
-    assert not merge_calls, "fused merge must skip the standalone merge kernel"
     assert_structural(args[-1], args[3])
     scores = reference_scores(args)
     assert_score_capture(args[-1], scores, block_topk, min_ratio=1 - 1e-4)

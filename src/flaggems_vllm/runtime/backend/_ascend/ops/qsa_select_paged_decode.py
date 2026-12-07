@@ -193,8 +193,6 @@ _GROUPED_FUSED_MERGE = True
 _GROUPED_GSPLIT = 2
 # Fuse the two merge levels into the grouped kernel when one CTA owns the whole
 # row (rows>=256; GSPLIT=2 is neutral there, so the row can stay in one CTA).
-_GROUPED_FUSE_MERGE = True
-_GROUPED_FUSE_MIN_ROWS = 256
 _GROUPED_ENABLED = tle is not None and _TLE_IMPORT_OK
 # Opt-in cross-core pipeline: hand-written sync_block + per-group workspace
 # slots.  It needs the bytecode-v4 workaround (CANN 9.2.1's bishengir-opt
@@ -242,6 +240,24 @@ def _grouped_min_rows() -> int:
     if _grouped_manual_sync():
         return _GROUPED_SYNC_MIN_ROWS
     return _GROUPED_MIN_ROWS
+
+
+def _grouped_gsplit(rows: int, cores: int) -> int:
+    """Group lanes per row for small batches.
+
+    Two lanes is the default.  At very small row counts a third lane can fill
+    the last wave better (rows=32: 96 tasks / 5 waves = 96% vs 64 / 4 = 80%),
+    which measured -7% at rows=12/24/32.  Keep the rule local to <=48 rows;
+    above that the shorter per-CTA pipeline no longer pays off.
+    """
+    if rows <= 48:
+        t2 = rows * 2
+        t3 = rows * 3
+        eff2 = t2 / (cores * triton.cdiv(t2, cores))
+        eff3 = t3 / (cores * triton.cdiv(t3, cores))
+        if eff3 > eff2 + 1e-9:
+            return 3
+    return _GROUPED_GSPLIT
 
 
 _GROUPED_WS_CACHE: dict = {}
@@ -762,7 +778,6 @@ def _qsa_grouped_score_select_kernel(
     visible_blocks_ptr,
     w_ptr,
     props_ptr,
-    out_indices_ptr,
     stride_q_row,
     stride_q_head,
     stride_cache_block,
@@ -793,8 +808,6 @@ def _qsa_grouped_score_select_kernel(
     MANUAL_SYNC: tl.constexpr = False,
     WS_SLOTS: tl.constexpr = 1,
     GSPLIT: tl.constexpr = 1,
-    FUSE_MERGE: tl.constexpr = False,
-    N_REST: tl.constexpr = 0,
 ) -> None:
     """Score + grouped select in one kernel (bf16).
 
@@ -926,121 +939,6 @@ def _qsa_grouped_score_select_kernel(
                             props_ptr + (row * SLOTS + g) * 2 * TOPK + oo,
                             proposals,
                         )
-        if FUSE_MERGE:
-            _merge_row_props(
-                props_ptr,
-                row,
-                vis,
-                out_indices_ptr,
-                TOPK=TOPK,
-                GROUPS=GROUPS,
-                SLOTS=SLOTS,
-                SEG_LEN=GROUP_COLS,
-                N_REST=N_REST,
-            )
-
-
-@triton.jit
-def _merge_row_props(
-    props_ptr,
-    row,
-    row_len,
-    out_indices_ptr,
-    TOPK: tl.constexpr,
-    GROUPS: tl.constexpr,
-    SLOTS: tl.constexpr,
-    SEG_LEN: tl.constexpr,
-    N_REST: tl.constexpr,
-) -> None:
-    """Two-level merge of one row's group proposals, with plain tensors.
-
-    Same arithmetic as ``_qsa_grouped_merge_kernel`` but the 4-way stage input
-    is a normal tensor loaded from GM, so this can run inside the grouped
-    score kernel (which already uses ``tl.dot``; a TLE *UB buffer* there trips
-    the ``Unknown PIPE`` compiler bug, see 12.1).
-    """
-    lanes = tl.arange(0, TOPK)
-    oo = tl.arange(0, 2 * TOPK)
-    base = props_ptr + row * SLOTS * 2 * TOPK
-    if row_len <= TOPK:
-        tl.store(
-            out_indices_ptr + row * TOPK + lanes,
-            tl.where(lanes < row_len, lanes, -1),
-        )
-    else:
-        l0 = tl.minimum(TOPK, tl.maximum(row_len, 0))
-        l1 = tl.minimum(TOPK, tl.maximum(row_len - SEG_LEN, 0))
-        l2 = tl.minimum(TOPK, tl.maximum(row_len - 2 * SEG_LEN, 0))
-        l3 = tl.minimum(TOPK, tl.maximum(row_len - 3 * SEG_LEN, 0))
-        l4 = tl.minimum(TOPK, tl.maximum(row_len - 4 * SEG_LEN, 0))
-        l5 = tl.minimum(TOPK, tl.maximum(row_len - 5 * SEG_LEN, 0))
-        l6 = tl.minimum(TOPK, tl.maximum(row_len - 6 * SEG_LEN, 0))
-        l7 = tl.minimum(TOPK, tl.maximum(row_len - 7 * SEG_LEN, 0))
-        w4 = tl.arange(0, 4)
-        got_a = _merge4_exhaust(
-            tl.reshape(
-                tl.load(base + w4[:, None] * (2 * TOPK) + oo[None, :]),
-                [4 * 2 * TOPK],
-            ),
-            base + GROUPS * 2 * TOPK,
-            4,
-            l0,
-            l1,
-            l2,
-            l3,
-            TOPK,
-        )
-        got_b = _merge4_exhaust(
-            tl.reshape(
-                tl.load(base + (4 + w4)[:, None] * (2 * TOPK) + oo[None, :]),
-                [4 * 2 * TOPK],
-            ),
-            base + (GROUPS + 1) * 2 * TOPK,
-            4,
-            l4,
-            l5,
-            l6,
-            l7,
-            TOPK,
-        )
-        if N_REST == 1:
-            l_rest = tl.minimum(TOPK, tl.maximum(row_len - (GROUPS - 1) * SEG_LEN, 0))
-        else:
-            l_rest = tl.zeros([], dtype=tl.int32)
-        # Final input: SA1, SA2, (the 9th group), pad.  Plain-tensor load with
-        # a per-way mask keeps the unused ways zero.
-        foff = tl.where(
-            w4 == 0,
-            GROUPS * 2 * TOPK,
-            tl.where(
-                w4 == 1,
-                (GROUPS + 1) * 2 * TOPK,
-                tl.where(w4 == 2, (GROUPS - 1) * 2 * TOPK, 0),
-            ),
-        )
-        in_t = tl.reshape(
-            tl.load(
-                base + foff[:, None] + oo[None, :],
-                mask=(w4[:, None] < 2 + N_REST),
-                other=0.0,
-            ),
-            [4 * 2 * TOPK],
-        )
-        _merge4_exhaust(
-            in_t,
-            base,
-            2 + N_REST,
-            got_a,
-            got_b,
-            l_rest,
-            tl.zeros([], dtype=tl.int32),
-            TOPK,
-        )
-        s = tl.reshape(tl.load(base + oo), [2 * TOPK])
-        dval = tl.zeros([TOPK], dtype=tl.float32)
-        didx = tl.zeros([TOPK], dtype=tl.int32)
-        dval, didx = tle.dsa.ascend.raw("unpack_sort", s, TOPK, out=[dval, didx])
-        tl.store(out_indices_ptr + row * TOPK + lanes, didx)
 
 
 @triton.jit
@@ -1253,8 +1151,7 @@ def _run_grouped_score_select(
     props = _get_grouped_props(device, rows, slots, block_topk)
     got = _get_grouped_got(device, rows)
     row_starts = _get_row_starts(device, rows)
-    fuse_merge = manual and _GROUPED_FUSE_MERGE and rows >= _GROUPED_FUSE_MIN_ROWS
-    gsplit = 1 if fuse_merge else (_GROUPED_GSPLIT if manual else 1)
+    gsplit = _grouped_gsplit(rows, cores) if manual else 1
     grid = (min(rows, cores), gsplit)
     launch = lambda: _qsa_grouped_score_select_kernel[grid](
         q,
@@ -1263,7 +1160,6 @@ def _run_grouped_score_select(
         visible_blocks,
         workspace,
         props,
-        block_indices,
         q.stride(0),
         q.stride(1),
         k_cache.stride(0),
@@ -1294,15 +1190,12 @@ def _run_grouped_score_select(
         MANUAL_SYNC=manual,
         WS_SLOTS=groups if manual else 1,
         GSPLIT=gsplit,
-        FUSE_MERGE=fuse_merge,
-        N_REST=groups - _GROUPED_MIN_GROUPS,
         num_warps=_SCORE_NUM_WARPS,
         num_stages=_GROUPED_NUM_STAGES,
         multibuffer=_GROUPED_MULTIBUFFER,
         disable_auto_inject_block_sync=manual,
         **_GROUPED_COMPILE_OPTS,
     )
-    fused = fuse_merge
     if manual:
         # sort_1d_pack + sync_block + tl.dot only compiles with the bytecode
         # v4 workaround; scope it to this launch's compilation and fall back
@@ -1317,7 +1210,6 @@ def _run_grouped_score_select(
             _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
             global _GROUPED_MANUAL_OK
             _GROUPED_MANUAL_OK = False
-            fused = False
             warnings.warn(
                 "[flaggems_vllm] Ascend QSA hand-synced grouped path failed "
                 f"to compile ({type(exc).__name__}: {exc}); falling back to "
@@ -1332,7 +1224,6 @@ def _run_grouped_score_select(
                 visible_blocks,
                 workspace,
                 props,
-                block_indices,
                 q.stride(0),
                 q.stride(1),
                 k_cache.stride(0),
@@ -1363,8 +1254,6 @@ def _run_grouped_score_select(
                 MANUAL_SYNC=False,
                 WS_SLOTS=1,
                 GSPLIT=1,
-                FUSE_MERGE=False,
-                N_REST=groups - _GROUPED_MIN_GROUPS,
                 num_warps=_SCORE_NUM_WARPS,
                 num_stages=1,
             )
@@ -1372,8 +1261,6 @@ def _run_grouped_score_select(
             _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
     else:
         launch()
-    if fused:
-        return
     # Merge grid: 200 CTAs measured -15% at rows=512 (one CTA per row is 26
     # waves); 48..127 rows want 32 CTAs (two waves over the 20 cores, 1.5-4
     # rows each), and tiny batches keep one CTA per row.

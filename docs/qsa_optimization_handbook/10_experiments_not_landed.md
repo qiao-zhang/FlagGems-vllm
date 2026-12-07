@@ -604,3 +604,53 @@ persistent_topk 在这条路上直接 vector core fault：
 - 风险与现状：workspace 约 72 MiB/卡（rows=512，9 组×4 头×2048）；
   `sort_1d_pack` + 组内 reduce 的 UB 余量很紧（2048 宽时约 160 KiB），
   改 tile / 组宽时要重新量。
+### 10.12.5 融合 merge 的尝试与 aicore VEC fault（未落地，2026-12-07）
+
+**为什么试**：rows≥256 时 merge 还占 7~9%（512 行约 95 µs）。这些行数用
+`GSPLIT=1`（组 lane 已经中性），一行 9 组全在一个 CTA 里，组循环结束后可以直接
+两级归并 + unpack，把 decode 从 2 个 launch 降到 1 个。
+
+**实现**：`_merge_row_props` 用普通 `tl.load` 张量做 4 路输入
+（`tl.reshape(tl.load(...), [4*2*TOPK])`），避免 `dot + dsa.alloc(UB)` 的
+`Unknown PIPE`；然后复用 `_merge4_exhaust`，最后 `unpack_sort`。隔离 A/B：
+
+| rows | 池 | 单独 merge kernel | 融合 | 差 |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 2712 | 674.7 µs | 653.8 | −3.1% |
+| 320 | 2712 | 833.5 | 770.4 | −7.6% |
+| 512 | 2712 | 1328.3 | 1250.2 | −5.9% |
+| 256 | 512 | 572.0 | 527.2 | −7.8% |
+| 512 | 512 | 1149.0 | 1040.6 | −9.4% |
+
+选择逐行相同，看起来已经可以落地。
+
+**问题**：同一进程跑完整的 14-shape sweep（bf16）时，256/320 行间歇报
+
+```
+aicore exception: The VEC instruction parameter is invalid
+  (fixp_error0: 0x6000026, blk: 19, core: 10)
+```
+
+关掉融合（`_GROUPED_FUSE_MERGE=False`）后同一 sweep **14/14 通过**；把组 lane
+固定成 2（排除 3 条 lane 的影响）仍复现，所以问题在融合本身。
+
+**试过的修法**：
+
+| 做法 | 结果 |
+| --- | --- |
+| 每行 `tile_pipe_barrier(PIPE_MTE3)` | PIPE enum 不能 `int()`，编译回退到 auto-sync |
+| 每行 `sync_block_all("all", 0)` | 是 grid-wide 屏障，宽 batch 直接 aicore timeout |
+| 每行 `debug_barrier(SYNC_IN_VF.VV_ALL)` | 不复现修复（仍 VEC fault） |
+| 两阶段：先打分全部行，再一次 barrier，再统一 merge | barrier 的可用形态仍未找到 |
+| 同核 `sync_block_set("vector","vector",...)` | API 明确只支持 cube↔vector，编译报错 |
+
+**判断**：最可疑的是 `unpack_sort` 作用在普通 `tl.load` 张量上——isolation 能跑，
+但在完整 sweep 的 UB 调度下会产生非法的 VEC 参数；其次是同 kernel 内 MTE3
+store → MTE2 load 的栅栏没有正确表达。要修需要：
+
+1. 用 TLE buffer 做 unpack——但 `dot + dsa.alloc(UB)` 会 `Unknown PIPE`（`12.1`）；
+2. 或按 packed 编码用位运算手工 unpack（要先确认编码格式）；
+3. 或把 merge 留在独立 kernel（当前默认）。
+
+结论：**不把 flaky 路径带进默认**。融合代码已移除，隔离 A/B 的数据留在这里，
+以后换编译器/找到正确的栅栏或 unpack 方式时可以再试。
