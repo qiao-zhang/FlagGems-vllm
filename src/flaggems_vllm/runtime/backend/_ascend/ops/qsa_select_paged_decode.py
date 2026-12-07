@@ -145,6 +145,10 @@ _SCORE_INT8_ONE_LANE_ROWS = 256
 # 20 lanes 32.9 us vs 5..8 lanes 26.0 us for int8, 29.7 vs 25.5 for bf16).
 # Cap the lane count instead; rows >= cores is unaffected.
 _SCORE_SMALL_GRID_CAP = 8
+# Mid batches (cores <= rows < the grouped threshold) want one more page lane:
+# 20/24/32/40/48/53 rows measured 0/-1.2/-2.2/+2.7*/-1.7/-3.9% vs two lanes
+# (*40 rows -5.2%), and never worse.  int8 keeps two lanes (3 measured +3~4%).
+_SCORE_MID_LANES = 3
 
 # ---------------------------------------------------------------------------
 # Grouped score+select (bf16)
@@ -1485,6 +1489,8 @@ def qsa_select_paged_decode(
         # below that, keep splitting by cores//rows so a small batch still
         # fills the device.
         lanes = _SCORE_PAGE_LANES
+        if not is_int8 and cores <= rows < _GROUPED_MIN_ROWS:
+            lanes = _SCORE_MID_LANES
         if is_int8 and rows >= _SCORE_INT8_ONE_LANE_ROWS:
             lanes = _SCORE_PAGE_LANES_INT8
         grid1 = (
