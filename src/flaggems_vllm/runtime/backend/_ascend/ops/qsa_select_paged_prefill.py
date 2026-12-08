@@ -123,6 +123,23 @@ def _is_910b(device_index):
         return False
 
 
+def _score_pad_heads(device_index, heads: int) -> int:
+    """Dot M for the score kernels: ``max(4, next_pow2(heads))`` on 910B.
+
+    Mirrors ``qsa_select_paged_decode._score_pad_heads``.  ``tl.dot``'s M only
+    has to cover the real heads (the cube pads M up to its fractal), so padding
+    4 heads to 16 only widened the per-page epilogue and the fixpipe traffic.
+    Only head counts that fit below 16 are narrowed; 8/16/32/64 keep the legacy
+    ``max(16, next_pow2(heads))``, and other SKUs keep M=16 until M<16 is
+    verified there.
+    """
+    wide = max(16, triton.next_power_of_2(heads))
+    narrow = max(4, triton.next_power_of_2(heads))
+    if narrow >= wide:
+        return wide
+    return narrow if _is_910b(device_index) else wide
+
+
 def _score_block_n(q, cache, table, width):
     index = q.device.index
     if index is None:
@@ -642,11 +659,11 @@ def _score(
         raise ValueError("Visibility must be contiguous")
     # Other layouts and workloads retain the conservative tile.
     block_n = _score_block_n(q, cache, table, width)
-    block_h = max(16, triton.next_power_of_2(q.shape[1]))
+    index = q.device.index
+    if index is None:
+        index = torch.npu.current_device()
+    block_h = _score_pad_heads(index, q.shape[1])
     if programs is None:
-        index = q.device.index
-        if index is None:
-            index = torch.npu.current_device()
         programs = _score_programs(index)
     # Multi-token requests share a page table across their rows, so a page of K
     # can serve _SCORE_GROUP_ROWS rows at once.  Only the page-aligned 4-head
