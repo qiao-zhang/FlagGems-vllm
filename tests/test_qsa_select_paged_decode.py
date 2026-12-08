@@ -349,6 +349,93 @@ def test_qsa_select_paged_decode_grouped_path(monkeypatch):
     assert_score_capture(args[-1], scores, block_topk, min_ratio=1 - 1e-4)
 
 
+@pytest.mark.qsa_select_paged_decode
+@pytest.mark.skipif(device != "npu", reason="Ascend grouped path")
+def test_qsa_select_paged_decode_grouped_eight_groups(monkeypatch):
+    """Page-192 / 80-page shape is the eight-group grouped geometry.
+
+    The fused merge must include the 8th group only through got_b; passing its
+    length as a third way double-counts it (this shape caught that bug when the
+    row threshold dropped below 56).
+    """
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
+    )
+    if not mod._GROUPED_ENABLED:
+        pytest.skip("TLE custom ops unavailable in this build")
+    # Exercise the grouped path regardless of the production row threshold.
+    monkeypatch.setattr(mod, "_grouped_min_rows", lambda: 1)
+    if mod._grouped_geometry(8, 15360, 192, 1, 512, False, True) is None:
+        pytest.skip("eight-group geometry unavailable in this build")
+    calls = []
+    real = mod._run_grouped_score_select
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_run_grouped_score_select", counted)
+    token_topk, compress_ratio = 2048, 4
+    block_topk = token_topk // compress_ratio
+    args = make_inputs(
+        8,
+        1,
+        4,
+        80,
+        token_topk,
+        compress_ratio,
+        torch.bfloat16,
+        seed=4321,
+        page_size=192,
+        num_blocks=512,
+    )
+    qsa_select_paged_decode(*args)
+    assert calls, "grouped path was not taken"
+    assert_structural(args[-1], args[3])
+    scores = reference_scores(args)
+    assert_score_capture(args[-1], scores, block_topk, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.qsa_select_paged_decode
+@pytest.mark.skipif(device != "npu", reason="Ascend grouped path")
+def test_qsa_select_paged_decode_grouped_three_lanes(monkeypatch):
+    """Small grouped batches can use three group lanes when they fill a wave.
+
+    rows=24 gives 72 tasks / 4 waves (90%) vs 48 / 3 (80%), so the host helper
+    picks three; rows=64 stays at two.  Run the 24-row shape through the
+    grouped path and check the selection.
+    """
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
+    )
+    if not mod._GROUPED_ENABLED:
+        pytest.skip("TLE custom ops unavailable in this build")
+    assert mod._grouped_gsplit(24, 20) == 3
+    assert mod._grouped_gsplit(64, 20) == 2
+    token_topk, compress_ratio = 2048, 4
+    block_topk = token_topk // compress_ratio
+    args = make_inputs(
+        24,
+        1,
+        4,
+        88,
+        token_topk,
+        compress_ratio,
+        torch.bfloat16,
+        seed=1357,
+        page_size=192,
+        num_blocks=2712,
+    )
+    qsa_select_paged_decode(*args)
+    assert_structural(args[-1], args[3])
+    scores = reference_scores(args)
+    assert_score_capture(args[-1], scores, block_topk, min_ratio=1 - 1e-4)
+
+
 @pytest.mark.skipif(device != "npu", reason="Ascend routing rule")
 @pytest.mark.parametrize(
     "columns,safe",
