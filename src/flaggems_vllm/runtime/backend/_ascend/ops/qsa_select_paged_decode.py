@@ -88,7 +88,26 @@ _SCORE_NUM_WARPS = 4
 # 128 1.17x, 512 1.22x; unroll 8 regresses at 512, 16 fails to compile.
 # Two program waves (40) are NOT adopted here: rows=1 regresses 0.84x.
 _SCORE_UNROLL = 4
-_SCORE_PAD_HEADS = 16  # tl.dot minimum M
+# int8 wants a deeper page loop: its tile is half the bytes and its epilogue is
+# heavier, so more pages in flight pay off.  Re-tuned after the dot M dropped to
+# 4 heads (the old tuning assumed M=16 and a 4x larger epilogue); interleaved
+# A/B at rows=128/512: bf16 unroll=4 keeps -3.6~-4.7% from num_stages=1, int8
+# unroll=8 + num_stages=1 is -5.6~-5.7%.  unroll=8 with the default num_stages
+# is +25% for bf16, so the two knobs must move together.
+_SCORE_UNROLL_INT8 = 8
+# Explicit pipeline depth: the compiler default is 2, but after the M change
+# num_stages=1 is faster at every row count measured (1/8/32/53/64/128/512).
+_SCORE_NUM_STAGES = 1
+# Page lanes per row once the batch fills the cube cores.  Also re-tuned after
+# the M change: 2 lanes is the optimum for both dtypes now (bf16 rows=128/512
+# -4.7%/-1.8% vs 4 lanes; int8 -6.6%/-3.9% vs its old single lane; 8 lanes is
+# +20%).  Rows below the core count keep the cores//rows split so a tiny batch
+# still fills the device.
+_SCORE_PAGE_LANES = 2
+# Largest head count the score kernel serves (the dot's M must cover it).
+_SCORE_MAX_HEADS = 16
+# Dot M used when the device has not been verified to accept M < 16.
+_SCORE_FALLBACK_M = 16
 _FILL_BLOCK = 1024
 
 _TOPK_WS_CACHE: dict = {}
@@ -122,6 +141,35 @@ def _score_programs(device_index):
     except (AttributeError, RuntimeError, TypeError):
         pass
     return 20
+
+
+@lru_cache(maxsize=None)
+def _is_910b(device_index):
+    """Same predicate as the prefill kernel's 910B gate."""
+    try:
+        return torch.npu.get_device_name(device_index).startswith("Ascend910B")
+    except (AttributeError, RuntimeError, TypeError):
+        return False
+
+
+def _score_pad_heads(device_index, heads: int) -> int:
+    """Dot M for the score kernel: ``max(4, next_pow2(heads))`` on 910B.
+
+    ``tl.dot``'s M only has to cover the real heads -- the cube pads M up to
+    its fractal internally -- so padding 4 heads to 16 only widened the
+    per-page epilogue (relu / int32->fp32 / q_scale multiply / head reduce)
+    and the fixpipe traffic.  Measured on 910B4 (rows=512, columns=16896,
+    logits bit-identical to the M=16 kernel): int8 score 1276.0 -> 1123.4 us
+    (-12.0%), bf16 1198.5 -> 1157.3 us (-3.4%).  Other SKUs keep M=16 until
+    M<16 is verified there.
+    """
+    pad = max(4, triton.next_power_of_2(heads))
+    if pad >= _SCORE_FALLBACK_M:
+        return _SCORE_FALLBACK_M
+    index = device_index
+    if index is None:
+        index = torch_device_fn.current_device()
+    return pad if _is_910b(index) else _SCORE_FALLBACK_M
 
 
 # persistent_topk's radix route batches rows by workspace capacity
@@ -315,9 +363,11 @@ def _qsa_mqa_paged_score_page_kernel(
     splitting every row's page stream keeps the cube/DMA pipes busy instead
     of ending on the unluckiest row.
 
-    The 4 indexer heads are zero-padded to PAD_HEADS (tl.dot minimum M);
-    padded heads contribute zero score.  int8 (WITH_SCALE) dots natively to
-    int32 — exact — then applies the dequant scales in fp32.
+    The indexer heads are zero-padded to PAD_HEADS = max(4, next_pow2(heads))
+    on 910B (see ``_score_pad_heads``; the cube pads M internally, so a wider
+    pad only widened the epilogue); padded heads contribute zero score.  int8
+    (WITH_SCALE) dots natively to int32 — exact — then applies the dequant
+    scales in fp32.
     """
     # Pages one K tile touches: the unmasked interior load (host-gated to
     # contiguous caches with one tile per page) may read this many pages past
@@ -559,8 +609,8 @@ def qsa_select_paged_decode(
     head_dim = q.shape[2]
     block_d = max(16, triton.next_power_of_2(head_dim))
     # The dot path needs exact-pow2 head_dim (no K-dim masking in the dot)
-    # and heads within the M=16 pad; anything else is unsupported.
-    if q.shape[1] > _SCORE_PAD_HEADS or head_dim != block_d:
+    # and heads within the dot's M cap; anything else is unsupported.
+    if q.shape[1] > _SCORE_MAX_HEADS or head_dim != block_d:
         raise NotImplementedError(
             f"QSA decode: unsupported geometry heads={q.shape[1]} "
             f"head_dim={head_dim}; the Ascend score kernel supports "
@@ -615,15 +665,14 @@ def qsa_select_paged_decode(
         index = q.device.index
         if index is None:
             index = torch_device_fn.current_device()
+        pad_heads = _score_pad_heads(index, q.shape[1])
         cores = _score_programs(index)
         grid0 = min(rows, cores)
-        grid1 = max(1, cores // grid0)
-        # Wide-batch bf16: extra page lanes keep more 64 KiB K DMA in flight
-        # and flatten the per-row ``visible`` spread (measured -6~8% at
-        # 256+ rows on 910B).  The 32 KiB int8 tile is neutral there, so it
-        # keeps the plain one-lane grid.
-        if rows >= cores and not is_int8:
-            grid1 = 4
+        # Once every cube core owns a row, split each row's page stream into
+        # _SCORE_PAGE_LANES lanes (measured optimum for bf16 and int8 alike);
+        # below that, keep splitting by cores//rows so a small batch still
+        # fills the device.
+        grid1 = _SCORE_PAGE_LANES if rows >= cores else max(1, cores // grid0)
         grid = (grid0, grid1)
         _qsa_mqa_paged_score_page_kernel[grid](
             q,
@@ -650,13 +699,14 @@ def qsa_select_paged_decode(
             TILES_PER_PAGE=tiles_per_page,
             NUM_HEADS=q.shape[1],
             HEAD_DIM=head_dim,
-            PAD_HEADS=_SCORE_PAD_HEADS,
+            PAD_HEADS=pad_heads,
             BLOCK_N=block_n,
             BLOCK_D=block_d,
             WITH_SCALE=is_int8,
-            UNROLL=_SCORE_UNROLL,
+            UNROLL=_SCORE_UNROLL_INT8 if is_int8 else _SCORE_UNROLL,
             INTERIOR_UNMASKED=interior_unmasked,
             num_warps=_SCORE_NUM_WARPS,
+            num_stages=_SCORE_NUM_STAGES,
         )
         _select_topk(
             logits,
