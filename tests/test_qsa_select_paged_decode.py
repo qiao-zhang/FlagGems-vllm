@@ -1287,3 +1287,55 @@ def test_ascend_decode_two_streams_do_not_share_scratch():
         torch.npu.synchronize()
         assert torch.equal(args1[7], expected1)
         assert torch.equal(args2[7], expected2)
+
+
+def _tie_grouped_inputs(rows):
+    """Grouped-path inputs where bf16 rounding would invert the top-k.
+
+    Column c is even -> per-head dots [1+1/256, 0, 0, 0];
+    column c is odd  -> [1, 1/512, 0, 0].  In fp32 the even columns win;
+    quantising each head's product to bf16 rounds 1+1/256 to 1.0 and makes the
+    odd columns win, so this also guards the default fp32 workspace.
+    """
+    dev = torch.empty(1, device=device).device
+    q = torch.zeros(rows, 4, 128, dtype=torch.bfloat16, device=dev)
+    q[:, 0, 0] = 1.0
+    q[:, 0, 1] = 1.0
+    q[:, 1, 2] = 1.0
+    pages, page_size = 88, 192
+    k = torch.zeros(pages, page_size, 1, 128, dtype=torch.bfloat16, device=dev)
+    even = torch.arange(0, page_size, 2)
+    odd = torch.arange(1, page_size, 2)
+    k[:, even, 0, 0] = 1.0
+    k[:, even, 0, 1] = 1 / 256
+    k[:, odd, 0, 0] = 1.0
+    k[:, odd, 0, 2] = 1 / 512
+    table = (
+        torch.arange(pages, dtype=torch.int32, device=dev)
+        .view(1, pages)
+        .repeat(rows, 1)
+    )
+    visible = torch.full((rows,), 1024, dtype=torch.int32, device=dev)
+    out = torch.full((rows, 512), -1, dtype=torch.int32, device=dev)
+    return (q, k, table, visible, 2048, 4, 1, out)
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and device == "npu"), reason="Ascend NPU required")
+@pytest.mark.parametrize("manual_sync", [True, False], ids=["manual", "auto"])
+def test_ascend_decode_grouped_fp32_keeps_near_tie_order(monkeypatch, manual_sync):
+    mod = _decode_backend_module()
+    rows = 8 if manual_sync else 256
+    if not manual_sync:
+        # The auto-sync grouped path only starts at 256 rows.
+        monkeypatch.setenv("FLAGGEMS_ASCEND_QSA_GROUPED_SYNC", "0")
+
+    def fail(*_a, **_k):
+        raise AssertionError("grouped path expected, per-page kernel ran")
+
+    monkeypatch.setattr(mod, "_qsa_mqa_paged_score_page_kernel", fail)
+    args = _tie_grouped_inputs(rows)
+    qsa_select_paged_decode(*args)
+    torch.npu.synchronize()
+    sel = args[7][0]
+    assert (sel >= 0).all() and (sel < 1024).all()
+    assert torch.equal(sel % 2, torch.zeros_like(sel)), "even columns must win in fp32"
