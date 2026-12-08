@@ -42,7 +42,8 @@ shared route's pad + sort + merge, worth -11% of the top-k at rows=8 and
 -0.5..-2% at 128..512.  Everything else (k != 512, > 7 segments, no TLE)
 falls back to ``persistent_topk``.  ``top_k_per_row_prefill`` itself is
 unmodified.
-Wide bf16 batches (>= 56 rows, columns in the 8-9 group window) instead
+Wide bf16 batches (rows >= 8 on the hand-synced path; the auto-sync fallback
+starts at 256; columns in the 8-9 group window) instead
 take the grouped path: the cube stores the relu'd dot products of a 10-page
 group into a per-group GM workspace, the vector reduces the heads and runs
 one hardware sort per group, and two <=4-way merge kernels finish.  A
@@ -63,7 +64,9 @@ import logging
 import os
 import subprocess
 import tempfile
+import threading
 import warnings
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 
@@ -195,6 +198,11 @@ _GROUPED_FUSED_MERGE = True
 # safe for the hand-synced path; the auto-sync fallback reuses one slot per row
 # and must stay at one lane).
 _GROUPED_GSPLIT = 2
+# The v4 bytecode swap below mutates a process-global compiler hook; serialize
+# our own compiles so two loads cannot interleave save/restore and leave the
+# workaround installed.  Other operators compiling in the same window are the
+# upstream bug this workaround exists for; a Python lock cannot cover them.
+_GROUPED_COMPILE_LOCK = threading.Lock()
 # Fuse the two merge levels into the grouped kernel when one CTA owns the whole
 # row (rows>=256; GSPLIT=2 is neutral there, so the row can stay in one CTA).
 _GROUPED_ENABLED = tle is not None and _TLE_IMPORT_OK
@@ -239,8 +247,9 @@ def _grouped_manual_sync() -> bool:
 
 
 def _grouped_min_rows() -> int:
-    # The hand-synced pipeline wins from ~56 rows; the auto-sync fallback
-    # loses below 256 (the sort stays on the critical path there).
+    # The hand-synced pipeline wins from ~8 rows once the row is split into
+    # two group lanes; the auto-sync fallback loses below 256 (the sort stays
+    # on the critical path there).
     if _grouped_manual_sync():
         return _GROUPED_SYNC_MIN_ROWS
     return _GROUPED_MIN_ROWS
@@ -260,9 +269,73 @@ def _grouped_gsplit(rows: int, cores: int) -> int:
     return _GROUPED_GSPLIT
 
 
-_GROUPED_WS_CACHE: dict = {}
-_GROUPED_PROPS_CACHE: dict = {}
-_GROUPED_GOT_CACHE: dict = {}
+# Grouped scratch is pooled by row bucket, not by exact batch size: the
+# serving batch changes every step, and an exact-row cache would retain one
+# allocation (144 KiB/row at bf16, 288 KiB at fp32) per size ever seen.
+# FP32 by default: the workspace holds per-head products, and rounding them
+# to bf16 was a real (if rare) source of top-k inversions; bf16 is kept as
+# an opt-in for memory-constrained deployments.
+_GROUPED_WS_DTYPE = (
+    torch.bfloat16
+    if os.environ.get("FLAGGEMS_QSA_GROUPED_WS", "fp32").lower() == "bf16"
+    else torch.float32
+)
+_SCRATCH_ROW_GRAN = 64
+try:
+    _SCRATCH_BUDGET_BYTES = max(
+        0, int(float(os.environ.get("FLAGGEMS_QSA_SCRATCH_MB", "512")) * 1024 * 1024)
+    )
+except ValueError:
+    _SCRATCH_BUDGET_BYTES = 512 * 1024 * 1024
+_SCRATCH_LOCK = threading.Lock()
+_SCRATCH: "OrderedDict[tuple, tuple]" = OrderedDict()
+_SCRATCH_BYTES = 0
+
+
+def _scratch_rows(rows: int) -> int:
+    return max(_SCRATCH_ROW_GRAN, triton.cdiv(rows, _SCRATCH_ROW_GRAN) * _SCRATCH_ROW_GRAN)
+
+
+def _scratch_stats() -> dict:
+    with _SCRATCH_LOCK:
+        return {
+            "entries": len(_SCRATCH),
+            "bytes": _SCRATCH_BYTES,
+            "budget": _SCRATCH_BUDGET_BYTES,
+        }
+
+
+def _scratch_reset() -> None:
+    global _SCRATCH_BYTES
+    with _SCRATCH_LOCK:
+        _SCRATCH.clear()
+        _SCRATCH_BYTES = 0
+
+
+def _scratch_take(key, nbytes, factory, protect=()):
+    """LRU scratch buffer, bounded by ``_SCRATCH_BUDGET_BYTES``.
+
+    ``protect`` holds keys acquired earlier in the same call so eviction never
+    frees a buffer a pending launch still needs.
+    """
+    global _SCRATCH_BYTES
+    with _SCRATCH_LOCK:
+        item = _SCRATCH.get(key)
+        if item is not None:
+            _SCRATCH.move_to_end(key)
+            return item[0]
+        if nbytes > _SCRATCH_BUDGET_BYTES:
+            return factory()
+        while _SCRATCH_BYTES + nbytes > _SCRATCH_BUDGET_BYTES:
+            victim = next((k for k in _SCRATCH if k not in protect), None)
+            if victim is None:
+                break
+            _, size = _SCRATCH.pop(victim)
+            _SCRATCH_BYTES -= size
+        buf = factory()
+        _SCRATCH[key] = (buf, nbytes)
+        _SCRATCH_BYTES += nbytes
+        return buf
 
 
 def _grouped_geometry(
@@ -283,60 +356,76 @@ def _grouped_geometry(
     return gp, _GROUPED_SEG, group_cols, groups, groups + 2
 
 
-def _get_grouped_ws(device, rows, pad_heads, seg, groups):
+def _grouped_ws_key(device, rows, pad_heads, seg, slots):
+    return ("grouped_ws", device, _scratch_rows(rows), pad_heads, seg, slots, _GROUPED_WS_DTYPE)
+
+
+def _get_grouped_ws(device, rows, pad_heads, seg, slots, protect=()):
     # One workspace slot per (row, group): the cube never overwrites a slot a
     # vector program is still reading, so the only cross-core dependency is
     # the "products ready" event per group.
-    key = (device, rows, pad_heads, seg, groups)
-    buf = _GROUPED_WS_CACHE.get(key)
-    if buf is None:
-        buf = torch.empty(
-            (rows * groups * pad_heads * seg,),
-            dtype=torch.bfloat16,
-            device=device,
+    bucket = _scratch_rows(rows)
+    dtype = _GROUPED_WS_DTYPE
+    key = _grouped_ws_key(device, rows, pad_heads, seg, slots)
+    nbytes = bucket * slots * pad_heads * seg * dtype.itemsize
+
+    def _make():
+        return torch.empty(
+            (bucket * slots * pad_heads * seg,), dtype=dtype, device=device
         )
-        _GROUPED_WS_CACHE[key] = buf
-    return buf
+
+    return _scratch_take(key, nbytes, _make, protect)
 
 
-def _get_grouped_props(device, rows, slots, topk):
-    key = (device, rows, slots, topk)
-    buf = _GROUPED_PROPS_CACHE.get(key)
-    if buf is None:
-        buf = torch.empty((rows, slots, 2 * topk), dtype=torch.float32, device=device)
-        _GROUPED_PROPS_CACHE[key] = buf
-    return buf
+def _grouped_props_key(device, rows, slots, topk):
+    return ("grouped_props", device, _scratch_rows(rows), slots, topk)
 
 
-def _get_grouped_got(device, rows):
-    key = (device, rows)
-    buf = _GROUPED_GOT_CACHE.get(key)
-    if buf is None:
-        buf = torch.empty((rows, 2), dtype=torch.int32, device=device)
-        _GROUPED_GOT_CACHE[key] = buf
-    return buf
+def _get_grouped_props(device, rows, slots, topk, protect=()):
+    bucket = _scratch_rows(rows)
+    key = _grouped_props_key(device, rows, slots, topk)
+    nbytes = bucket * slots * 2 * topk * 4
+
+    def _make():
+        return torch.empty((bucket, slots, 2 * topk), dtype=torch.float32, device=device)
+
+    return _scratch_take(key, nbytes, _make, protect)
+
+
+def _grouped_got_key(device, rows):
+    return ("grouped_got", device, _scratch_rows(rows))
+
+
+def _get_grouped_got(device, rows, protect=()):
+    bucket = _scratch_rows(rows)
+
+    def _make():
+        return torch.empty((bucket, 2), dtype=torch.int32, device=device)
+
+    return _scratch_take(_grouped_got_key(device, rows), bucket * 2 * 4, _make, protect)
 
 
 # Largest head count the score kernel serves (the dot's M must cover it).
 _SCORE_MAX_HEADS = 16
 _FILL_BLOCK = 1024
 
-_TOPK_WS_CACHE: dict = {}
-_ROW_STARTS_CACHE: dict = {}
+
+def _row_starts_key(device, rows: int):
+    return ("row_starts", device, _scratch_rows(rows))
 
 
-def _get_row_starts(device, rows: int) -> torch.Tensor:
+def _get_row_starts(device, rows: int, protect=()) -> torch.Tensor:
     """Cached all-zero row starts for the TLE range entry.
 
     QSA's per-row range is ``[0, visible_blocks[row])``, so the TLE decode
     path does not need its ranges kernel when the row starts are all zero.
     """
-    key = (device, rows)
-    buf = _ROW_STARTS_CACHE.get(key)
-    if buf is None:
-        buf = torch.zeros((rows,), dtype=torch.int32, device=device)
-        _ROW_STARTS_CACHE[key] = buf
-    return buf
+    bucket = _scratch_rows(rows)
+
+    def _make():
+        return torch.zeros((bucket,), dtype=torch.int32, device=device)
+
+    return _scratch_take(_row_starts_key(device, rows), bucket * 4, _make, protect)
 
 
 @lru_cache(maxsize=None)
@@ -390,14 +479,14 @@ def _score_pad_heads(device_index, heads: int) -> int:
 _TOPK_WS_BYTES_PER_ROW = 20480
 
 
-def _get_topk_workspace(device, rows: int) -> torch.Tensor:
-    key = (device, rows)
-    buf = _TOPK_WS_CACHE.get(key)
-    if buf is None:
-        size = max(1024 * 1024, rows * _TOPK_WS_BYTES_PER_ROW)
-        buf = torch.empty((size,), dtype=torch.uint8, device=device)
-        _TOPK_WS_CACHE[key] = buf
-    return buf
+def _get_topk_workspace(device, rows: int, protect=()) -> torch.Tensor:
+    bucket = _scratch_rows(rows)
+    size = max(1024 * 1024, bucket * _TOPK_WS_BYTES_PER_ROW)
+
+    def _make():
+        return torch.empty((size,), dtype=torch.uint8, device=device)
+
+    return _scratch_take(("topk_ws", device, bucket), size, _make, protect)
 
 
 # TLE topk (top_k_per_row_decode) is preferred when the flagtree build
@@ -488,8 +577,10 @@ def _run_segsort_nopad(logits, visible, out, rows, columns, topk, geometry) -> N
     """Seg-sort top-k without the pad kernel (2 launches instead of 3)."""
     seg_len, segs, slots = geometry
     padw = segs * seg_len
-    props = _get_grouped_props(logits.device, rows, slots, topk)
     starts = _get_row_starts(logits.device, rows)
+    props = _get_grouped_props(
+        logits.device, rows, slots, topk, protect={_row_starts_key(logits.device, rows)}
+    )
     _ascend_topk_seg_sort_kernel[(rows * segs,)](
         logits,
         starts,
@@ -1147,10 +1238,15 @@ def _run_grouped_score_select(
     gp, seg, group_cols, groups, slots = geometry
     device = q.device
     manual = _grouped_manual_sync()
-    workspace = _get_grouped_ws(device, rows, pad_heads, seg, groups if manual else 1)
-    props = _get_grouped_props(device, rows, slots, block_topk)
-    got = _get_grouped_got(device, rows)
-    row_starts = _get_row_starts(device, rows)
+    slots_used = groups if manual else 1
+    held = set()
+    workspace = _get_grouped_ws(device, rows, pad_heads, seg, slots_used, protect=held)
+    held.add(_grouped_ws_key(device, rows, pad_heads, seg, slots_used))
+    props = _get_grouped_props(device, rows, slots, block_topk, protect=held)
+    held.add(_grouped_props_key(device, rows, slots, block_topk))
+    got = _get_grouped_got(device, rows, protect=held)
+    held.add(_grouped_got_key(device, rows))
+    row_starts = _get_row_starts(device, rows, protect=held)
     gsplit = _grouped_gsplit(rows, cores) if manual else 1
 
     def _launch(ws, manual_sync, lanes, ws_slots):
@@ -1206,26 +1302,32 @@ def _run_grouped_score_select(
         # sort_1d_pack + sync_block + tl.dot only compiles with the bytecode
         # v4 workaround; scope it to this launch's compilation and fall back
         # to the auto-sync form (which compiles unpatched) on any failure.
-        saved = _ascend_compiler.linalg_to_bc_by_triton_mlir_opt
-        _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = _linalg_to_bc_v4
-        try:
-            _launch(workspace, True, gsplit, groups)
-        except Exception as exc:  # noqa: BLE001 - never break the op
-            # Restore the compiler hook before retrying, so the fallback
-            # compiles through the stock path.  The auto-sync form reuses one
-            # workspace slot per row and must run one CTA per row (lanes=1).
-            _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
-            global _GROUPED_MANUAL_OK
-            _GROUPED_MANUAL_OK = False
-            warnings.warn(
-                "[flaggems_vllm] Ascend QSA hand-synced grouped path failed "
-                f"to compile ({type(exc).__name__}: {exc}); falling back to "
-                "the auto-sync grouped path for the rest of the process",
-                stacklevel=2,
-            )
-            _launch(_get_grouped_ws(device, rows, pad_heads, seg, 1), False, 1, 1)
-        finally:
-            _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
+        with _GROUPED_COMPILE_LOCK:
+            saved = _ascend_compiler.linalg_to_bc_by_triton_mlir_opt
+            _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = _linalg_to_bc_v4
+            try:
+                _launch(workspace, True, gsplit, groups)
+            except Exception as exc:  # noqa: BLE001 - never break the op
+                # Restore the compiler hook before retrying, so the fallback
+                # compiles through the stock path.  The auto-sync form reuses
+                # one workspace slot per row and must run one CTA per row.
+                _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
+                global _GROUPED_MANUAL_OK
+                _GROUPED_MANUAL_OK = False
+                warnings.warn(
+                    "[flaggems_vllm] Ascend QSA hand-synced grouped path failed "
+                    f"to compile ({type(exc).__name__}: {exc}); falling back to "
+                    "the auto-sync grouped path for the rest of the process",
+                    stacklevel=2,
+                )
+                _launch(
+                    _get_grouped_ws(device, rows, pad_heads, seg, 1, protect=held),
+                    False,
+                    1,
+                    1,
+                )
+            finally:
+                _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
 
     # Merge grid: 200 CTAs measured -15% at rows=512 (one CTA per row is 26
     # waves); 48..127 rows want 32 CTAs (two waves over the 20 cores, 1.5-4
@@ -1436,12 +1538,6 @@ def qsa_select_paged_decode(
             if _TLE_TOPK_ENABLED and decode_query_len == 1
             else None
         )
-        logits = _get_logits(
-            rows,
-            columns,
-            q.device,
-            slack=sort_geom[0] if sort_geom is not None else 0,
-        )
         # One dot per page: use the page width itself as BLOCK_N instead of
         # rounding up to a power of two.  The old 256-wide tile read 64 dead
         # rows per 192-column page (33% extra MTE1/fixpipe bytes); a plain
@@ -1513,6 +1609,14 @@ def qsa_select_paged_decode(
                 geometry,
             )
             return
+        # The grouped path selects from its own proposals and never reads the
+        # fp32 logits, so only allocate them once the per-page path is chosen.
+        logits = _get_logits(
+            rows,
+            columns,
+            q.device,
+            slack=sort_geom[0] if sort_geom is not None else 0,
+        )
         grid0 = min(rows, cores)
         # Once every cube core owns a row, split each row's page stream into
         # _SCORE_PAGE_LANES lanes (measured optimum for bf16 and int8 alike);
