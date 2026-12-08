@@ -274,7 +274,7 @@ def _grouped_gsplit(rows: int, cores: int) -> int:
 # allocation (144 KiB/row at bf16, 288 KiB at fp32) per size ever seen.
 # FP32 by default: the workspace holds per-head products, and rounding them
 # to bf16 was a real (if rare) source of top-k inversions; bf16 is kept as
-# an opt-in for memory-constrained deployments.
+# an explicit *approximate* mode for memory-constrained deployments.
 _GROUPED_WS_DTYPE = (
     torch.bfloat16
     if os.environ.get("FLAGGEMS_QSA_GROUPED_WS", "fp32").lower() == "bf16"
