@@ -68,6 +68,11 @@ GM 暂存 `vec1ResIn32Gm`），所以排序既"定宽"又"躲在并行里"。
 
 ---
 
+> **形状对照（就地复习）**：CANN 的 indexer 用定宽 tile，我们的 decode tile 是
+> `[4, 192]`（M=真实 head、N=页宽）。两边都把 192 列当"一页"，差别在 M：我们不再补到 16。
+> 页宽在 NVIDIA 部署里是 196、Ascend 上是 192（CANN 要求 16 的倍数），所以同一条 trace
+> 的 `columns` 不同：17248 vs 16896。
+
 ## 8.4 decode 的 cube tile 其实和我们一样
 
 很多人会以为厂商靠"大 M 打包"赢（它确实有 `M_BASIC_BLOCK_L0=128`）。

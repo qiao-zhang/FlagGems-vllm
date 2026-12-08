@@ -466,6 +466,13 @@ rows × slots × 2·TOPK × 4B = 512 × 11 × 1024 × 4 = 22 MiB
 
 ## 8. 执行逻辑 F：top-k
 
+### 8.0 形状（一句话）
+
+top-k 的输入是 `[rows, columns]` fp32（行 stride = columns），输出是 `[rows, 512]` int32
+（行 stride 必须正好 512）；`block_indices[r, j]` 存的是**列号** `c`，短行补 −1。
+列号到内存的映射始终是 `logits + r*columns + c`，与 `c = page*192 + t` 无关——
+页只在打分阶段用。
+
 ### 8.1 走哪条
 
 ```python

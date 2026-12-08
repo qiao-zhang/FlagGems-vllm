@@ -71,6 +71,11 @@ kernel 里不需要改：padded head 的 q 行本来就是 0，dot 出来是 0�
 
 ---
 
+> **形状与内存（就地复习）**：dot 是 `[M, 128] × [128, N]`：这里 M=`PAD_HEADS`、
+> N=`BLOCK_N`。补到 16 时 `prod` 是 `[16, 192]` fp32（12 KiB），relu/缩放/求和/fixpipe
+> 都按 16 行做；收到 4 后是 `[4, 192]`（3 KiB），**每页省 9 KiB 的出口流量**。
+> M 方向是独立的，所以收窄不会改变任何一行的结果（实测 logits maxdiff = 0）。
+
 ## 3. 重扫一：页循环的 unroll 与 num_stages
 
 页循环长这样（`tile` 是页内 work item）：

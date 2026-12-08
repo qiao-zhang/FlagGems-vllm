@@ -9,6 +9,11 @@
 
 ---
 
+> **形状与内存（就地复习）**：top-k 的输入是 `[rows, 16896]` fp32 logits（行 stride = 16896），
+> 输出是 `[rows, 512]` int32（行 stride 必须正好是 512）。seg-sort 的"段"是**列**的分段：
+> `SEG=2048`、`segs=9`；每段候选写到 props 的 `(row*slots + g)*1024`，`slots=10`（9 段 + 1 暂存）。
+> `block_indices` 里存的是列号，不是页号；短行补 −1。
+
 ## 1. int8 重新打开无 mask 载入
 
 `01` 篇里 int8 被排除，理由是当时测到 +5~7%。那是 **M=16、epilogue 很重**的时候：

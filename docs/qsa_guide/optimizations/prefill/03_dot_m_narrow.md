@@ -9,6 +9,10 @@ dql=1 的形状拿到 1.01–1.13x，dql≥16 的 grouped 形状不受影响（�
 
 ---
 
+> **形状与内存（就地复习）**：per-row 的 M 是 head（`PAD_HEADS`），打包的 M 是 16 行；
+> 收窄 M 只改 `[M, 192]` 的出口（relu/缩放/求和/fixpipe），不改打包 tile `[16, 192]`。
+> 写回地址 `row*width + c` 不变，所以 `block_indices` 逐位相同。
+
 ## 1. 改了什么
 
 ```python

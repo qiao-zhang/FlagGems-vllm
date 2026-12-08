@@ -148,6 +148,9 @@ topk 预算： 128 MiB / 20,480 B/行  = 134,217,728 / 20,480 ≈ 6,553 行
 分批，而后面的 batch 不会自己加偏移（`optimizations/prefill/02` 的 bug），所以必须保证
 "一次调用一个 batch"。
 
+一个 chunk 的 logits 是 `[count, width]`，行 stride = width；每个 chunk 的行偏移是 `first`，
+`block_indices[first:first+count]` 与它一一对应。
+
 `_get_logits(rows, width, device, slack)` 按 `(2 的幂行桶, width, slack, device)` 缓存这块 fp32；
 `slack=0` 是因为共享 top-k 自己会 pad。
 
@@ -418,6 +421,10 @@ FLOPs            = 2752 页组 × 3.15 MFLOP ≈ 8.65 GFLOP
 ---
 
 ## 9. 执行逻辑 G：top-k
+
+**形状**：输入是 `[count, width]` 的 fp32（chunk 内的行），输出是 `[count, 512]` int32；
+`row_starts` 是全 0、`row_ends` 是 `visible`（单位是列）。段按列切
+（`segs = ceil(width/2048)`），候选写到 `(row*slots + g)*1024`，最后的 index 是列号。
 
 prefill 的 top-k 与 decode 共用同一套共享算子，但有两点不同：
 

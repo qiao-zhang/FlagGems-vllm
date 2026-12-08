@@ -58,6 +58,13 @@
 
 ---
 
+> **坐标速记（每篇都会就地重复）**
+>
+> `columns = pages × page_size`（16896 = 88×192）；列 `c → page = c // 192, token = c % 192`；
+> `physical = page_table[request, page]`；`visible` 与 `block_indices` 的单位都是**列**。
+> dot 是 `[M, 128] × [128, N]`：decode 的 M 是 head，prefill 打包的 M 是 16 行 q。
+> 完整推导见 `walkthrough/shapes_and_layouts.md`。
+
 ## 3. 每篇的结构
 
 - **一句话结论**：这个改动赚的是什么（延迟、字节、发射次数、critical path）。

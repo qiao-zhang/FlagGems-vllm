@@ -66,6 +66,11 @@ def _get_row_starts(device, rows):
 
 ---
 
+> **形状与内存（就地复习）**：打包补的是 **M**：`[16, 128] × [128, 192] → [16, 192]`，
+> 4 个头各做一次再逐元素相加；写回 `Out + row*width + c`，与 16 次单独写逐位相同。
+> 行是**打包**的：`row` 是全局打包行，`request` 由 `query_start_loc` 给出；
+> `visible` 的单位是列，`c = page*192 + t`；K 地址 `physical*24576 + t*128 + d`。
+
 ## 2. kernel 侧：16 行 q × 1 页 K
 
 ```python

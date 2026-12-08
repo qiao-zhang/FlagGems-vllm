@@ -10,6 +10,11 @@
 
 ---
 
+> **形状与内存（就地复习）**：`visible` 被直接当作 top-k 的领域终点（`row_starts=0,
+> row_ends=visible`），所以 logits 的列 `[0, visible)` 才是候选；`block_indices` 存列号。
+> workspace 按 `rows × 20480B` 分；logits 是 `[rows, width]`、行 stride = width。
+> grouped 的行基址必须 rebase 到 `starts[0]`，否则"打包行"和"从 0 开始的缓冲区"会错位。
+
 ## 1. 修复 A：top-k workspace 按行数分配并缓存
 
 `persistent_topk` 的 radix 路线会按 workspace 容量把行分批，**但后续 batch 不会自己加偏移**：

@@ -65,6 +65,11 @@ return
 
 ---
 
+> **形状与内存（就地复习）**：`dql=1` 时 prefill 的行坐标与 decode 完全相同：
+> `row == request`、`visible[row]` 是列、输出 `[row, 0:512]`；q 地址
+> `row*512 + h*128 + d`、K 地址 `physical*24576 + t*128 + d`、logits 列 `c`。
+> 唯一区别是调用方按 chunk 切行，切片后 `q[first:first+count]` 的行号重新从 0 开始。
+
 ## 3. 实测（18 case，同一 CANN 基线）
 
 | case | 改前 | 改后 |

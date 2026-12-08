@@ -27,6 +27,12 @@
 
 ---
 
+> **形状与内存（就地复习）**：`k_cache` 连续时 `stride = (24576, 128, 128, 1)`，一页
+> `[192, 128]` = 48 KiB；tile 是 `[BLOCK_N, 128]`（N 是列/token）。
+> `PAGE_SPAN = ceil(BLOCK_N / 192)`：256 时是 2，所以"无 mask"只对
+> `physical <= num_pages - 2` 成立；192 时是 1，只有最后一个物理页需要 mask。
+> 多读的 64 行列号落在 `c >= 192`，被 `live` 丢掉——只花字节，不改结果。
+
 ## 1. 改动 A：interior page 的 K 不再带 mask
 
 ### 改之前
