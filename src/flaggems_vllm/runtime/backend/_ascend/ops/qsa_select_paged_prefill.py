@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""BF16 paged QSA selection for Ascend with FP32 scores and group indices."""
+"""Paged QSA selection for Ascend: BF16/INT8 scores, group indices."""
 
 import os
 from functools import lru_cache
@@ -22,7 +22,31 @@ import triton
 import triton.language as tl
 
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
+try:
+    # The decode operator owns these two helpers; use it when it is installed.
+    from flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode import (
+        _FILL_BLOCK,
+        _fill_visible_indices,
+    )
+except ImportError:  # pragma: no cover - prefill ships without the decode op
+    _FILL_BLOCK = 1024
 
+    @triton.jit
+    def _fill_visible_indices(
+        visible_blocks_ptr,
+        out_ptr,
+        TOPK: tl.constexpr,
+        BLOCK: tl.constexpr,
+    ) -> None:
+        """Write ``0..visible-1`` then ``-1`` for rows the top-k selects whole."""
+        row = tl.program_id(0)
+        n = tl.load(visible_blocks_ptr + row)
+        lane = tl.arange(0, BLOCK)
+        out_row = out_ptr + row * TOPK
+        for c in tl.static_range(0, (TOPK + BLOCK - 1) // BLOCK):
+            pos = c * BLOCK + lane
+            tl.store(out_row + pos, pos, mask=pos < n)
+            tl.store(out_row + pos, -1, mask=(pos >= n) & (pos < TOPK))
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _TLE_IMPORT_OK as _TLE_TOPK_OK,
 )
@@ -30,19 +54,64 @@ from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _top_k_per_row_prefill as _tle_top_k_with_ranges,
 )
 
+# Row window in which the shared pipeline still picks its 2-launch seg-sort
+# route (the upstream constant).  Wider batches keep 11-launch threshold
+# routing there, so QSA hands them to persistent_topk instead — 2-3 launches
+# at a small device cost, without touching the shared operator.
+_QSA_SEGSORT_ROWS = 64
+
+
+def _qsa_segsort_exact(columns: int) -> bool:
+    """Whether the shared seg-sort geometry is exact for this width.
+
+    The upstream route cuts 2048-wide segments up to 8*2048 columns and
+    4096-wide beyond, and its 8-way merge drops part of the last way, so
+    widths that land on exactly 8 segments (16384, 32768) must not use it.
+    """
+    if columns > 32768:
+        return False
+    seg_len = 2048 if columns <= 8 * 2048 else 4096
+    return triton.cdiv(columns, seg_len) <= 7
+
+
+# Score-kernel launch knobs (A/B'd on 910B, see docs §14).  Unrolling the page
+# loop by 4 lets the compiler interleave the next page's DMA with the current
+# dot: -24% at 512x16896 and bitwise-identical scores (8 is worse, 16 fails to
+# compile).  Two program waves (40 blocks on 910B's 20 cube cores) add another
+# -5%: each program's DMA stalls overlap across waves.
+_SCORE_STAGES = 1
+_SCORE_UNROLL = 4
+_SCORE_NUM_WARPS = 4
+_SCORE_WAVES = 2
+_SCORE_MAX_PROGRAMS = 40
+
+# Rows packed into one score tile (multi-token requests only).  A cube dot needs
+# 16 rows, and one indexer row has 4 heads, so 16 rows x 4 heads is exactly one
+# fragment: the page tile is loaded once for 16 rows and each head reuses it,
+# instead of 16 dots whose 16 rows are 4/5 padding.  Scores stay bit-identical
+# (the contraction dim is unchanged); the 910B UB budget allows 16 (q 4x4KB +
+# K 64KB + acc 16KB + dot temp 16KB ~= 116KB of 192KB), 32 would not.
+_SCORE_GROUP_ROWS = 16
+# A/B switch: VLLM_QSA_NO_GROUP=1 forces the per-row kernel.
+_SCORE_GROUP_OK = os.environ.get("VLLM_QSA_NO_GROUP", "") == ""
+
 
 @lru_cache(maxsize=None)
 def _score_programs(device_index):
-    """Bound the validated launch by the device Cube count; retain a safe fallback."""
+    """Two program waves over the cube cores, capped at the measured optimum.
+
+    A/B on 910B (20 cube cores): 40 blocks is 3-5% better than 20 because the
+    per-program DMA stalls overlap across waves; 24/48/64 measurably regress.
+    """
     try:
         props = triton.runtime.driver.active.utils.get_device_properties(device_index)
         for key in ("cube_core_num", "aic_core_num", "num_aicore"):
             count = props.get(key)
             if type(count) is int and count > 0:
-                return min(20, count)
+                return min(_SCORE_MAX_PROGRAMS, _SCORE_WAVES * count)
     except (AttributeError, RuntimeError, TypeError):
         pass
-    return 8
+    return _SCORE_MAX_PROGRAMS
 
 
 @lru_cache(maxsize=None)
@@ -58,7 +127,7 @@ def _score_block_n(q, cache, table, width):
     if index is None:
         index = torch.npu.current_device()
     eligible = (
-        q.dtype == torch.bfloat16
+        q.dtype in (torch.bfloat16, torch.int8)
         and q.shape[1:] == (4, 128)
         and cache.dtype == q.dtype
         and cache.shape[1:] == (192, 1, 128)
@@ -69,29 +138,16 @@ def _score_block_n(q, cache, table, width):
         and 4096 <= width <= 25600
         and _is_910b(index)
     )
-    return 128 if eligible else 32
+    return 256 if eligible else 32
 
 
-def _prefill_chunk_cap(q, cache, table, starts, width, k):
-    # Limit batching to the validated short-row TopK domain; keep budget enforcement below.
-    if (
-        k == 512
-        and starts.dtype == torch.int32
-        and starts.is_contiguous()
-        and 4096 <= width <= 16384
-        and _score_block_n(q, cache, table, width) == 128
-    ):
-        return 32
-    return 16
-
-
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS", "REQUESTS"])
 def _request_owners(
     Starts,
     Owners,
     STRIDE: tl.constexpr,
-    ROWS: tl.constexpr,
-    REQUESTS: tl.constexpr,
+    ROWS,
+    REQUESTS,
     BLOCK: tl.constexpr,
 ):
     rows = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -101,6 +157,47 @@ def _request_owners(
         end = tl.load(Starts + (request + 1) * STRIDE) - base
         owners += (rows < ROWS) & (rows >= end)
     tl.store(Owners + rows, owners, mask=rows < ROWS)
+
+
+_ROW_STARTS_CACHE: dict = {}
+_LOGITS_CACHE: dict = {}
+# 512 MiB of cached fp32 logits, bucketed by power-of-two row count so a step
+# change in chunk_rows reuses the buffer instead of re-allocating.
+_LOGITS_BUDGET = 128 * 1024 * 1024  # elements
+_LOGITS_CACHE_OK = os.environ.get("VLLM_QSA_NO_LOGITS_CACHE", "") == ""
+
+
+def _get_logits(rows, width, device, slack):
+    """Reusable fp32 logits workspace (``slack`` reserved for tail aliasing)."""
+    if not _LOGITS_CACHE_OK:
+        return torch.empty(rows * width + slack, device=device, dtype=torch.float32)
+    bucket = 1 << max(0, (rows - 1).bit_length())
+    key = (device, bucket, width)
+    need = rows * width + slack
+    buf = _LOGITS_CACHE.get(key)
+    if buf is None or buf.numel() < need:
+        size = bucket * width + slack
+        if sum(t.numel() for t in _LOGITS_CACHE.values()) + size > _LOGITS_BUDGET:
+            _LOGITS_CACHE.clear()
+        buf = torch.empty(size, device=device, dtype=torch.float32)
+        _LOGITS_CACHE[key] = buf
+    return buf
+
+
+def _get_row_starts(device, rows):
+    """Cached all-zero row starts for the TLE ranges entry.
+
+    Every row selects ``[0, visible_blocks[row])``, so the ranges kernel is
+    skipped by handing the pipeline a zero row-start buffer.  Building it with
+    ``torch.zeros`` costs one launch per call (137us at small batches), so the
+    buffer is cached per (device, rows) like the decode op does.
+    """
+    key = (device, rows)
+    buf = _ROW_STARTS_CACHE.get(key)
+    if buf is None:
+        buf = torch.zeros((rows,), dtype=torch.int32, device=device)
+        _ROW_STARTS_CACHE[key] = buf
+    return buf
 
 
 def _build_owners(q, table, starts):
@@ -117,7 +214,7 @@ def _build_owners(q, table, starts):
     return owners
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["ROWS", "WIDTH", "OFFSET"])
 def _paged_score_910b(
     Q,
     K,
@@ -125,6 +222,8 @@ def _paged_score_910b(
     Owners,
     Visible,
     Out,
+    QS,
+    KS,
     SQ0: tl.constexpr,
     SQ1: tl.constexpr,
     SQ2: tl.constexpr,
@@ -135,62 +234,323 @@ def _paged_score_910b(
     ST1: tl.constexpr,
     SO0: tl.constexpr,
     SO1: tl.constexpr,
+    SQS0: tl.constexpr,
+    SKS0: tl.constexpr,
+    SKS1: tl.constexpr,
     HEADS: tl.constexpr,
     PAGE: tl.constexpr,
-    WIDTH: tl.constexpr,
-    OFFSET: tl.constexpr,
-    ROWS: tl.constexpr,
+    WIDTH,
+    OFFSET,
+    ROWS,
     BLOCK_N: tl.constexpr,
+    BLOCK_H: tl.constexpr,
+    WITH_SCALE: tl.constexpr,
+    STAGES: tl.constexpr,
+    UNROLL: tl.constexpr,
+    IDENTITY_OWNERS: tl.constexpr,
 ):
-    tiles: tl.constexpr = triton.cdiv(WIDTH, BLOCK_N)
+    """Page-aligned cube score: a work item is one (row, page tile).
+
+    ``BLOCK_N`` covers a whole page when ``PAGE <= BLOCK_N`` (192 -> 256), so
+    the physical page is a scalar and the K load stays affine; a 128-column
+    tile straddles two pages and forces a per-lane gather.  The row loop keeps
+    q/visible/request outside the tile loop, so they are read once per row
+    instead of once per tile (a 16k-wide row has ~88 pages).  The tile loop is
+    split across ``num_programs(1)`` so a one-row batch still fills the cube
+    cores, and each row walks only the pages inside its own visibility.
+    HEADS is padded to ``BLOCK_H`` (16/32/64) and the transposed dot reduces
+    along axis 0 -- the fast direction on Ascend.  Padded heads are zero in q,
+    so their relu rows stay zero and add nothing.  Only the visible columns are
+    written; every consumer here is length-aware.
+    """
+    tiles_per_page: tl.constexpr = triton.cdiv(PAGE, BLOCK_N)
     dims = tl.arange(0, 128)
-    lanes = tl.arange(0, 16)
-    # Limit launched programs; each program processes independent work tiles.
-    for work in range(tl.program_id(0), ROWS * tiles, tl.num_programs(0)):
-        local_row = work // tiles
+    heads = tl.arange(0, BLOCK_H)
+    offs = tl.arange(0, BLOCK_N)
+    lane_tile = tl.program_id(1)
+    for local_row in range(tl.program_id(0), ROWS, tl.num_programs(0)):
         row = local_row + OFFSET
-        columns = (work % tiles) * BLOCK_N + tl.arange(0, BLOCK_N)
-        request = tl.load(Owners + row)
+        # Packed queries with one row per request: row == request, so the
+        # owners kernel (one launch) is not needed at all.
+        request = row if IDENTITY_OWNERS else tl.load(Owners + row)
         visible = tl.load(Visible + row)
-        live = (columns < WIDTH) & (columns < visible)
-        physical = tl.load(
-            Table + request * ST0 + (columns // PAGE) * ST1,
-            mask=live,
+        query = tl.load(
+            Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :] * SQ2,
+            mask=heads[:, None] < HEADS,
             other=0,
         )
-        keys = tl.load(
-            K
-            + physical[:, None].to(tl.int64) * SK0
-            + (columns % PAGE)[:, None] * SK1
-            + dims[None, :] * SK3,
-            mask=live[:, None],
-            other=0.0,
-        )
-        scores = tl.full((BLOCK_N,), 0.0, tl.float32)
-        # All dot dimensions are multiples of 16; only real heads contribute.
-        for group in tl.static_range(triton.cdiv(HEADS, 16)):
-            heads = group * 16 + lanes
-            query = tl.load(
-                Q + row * SQ0 + heads[None, :] * SQ1 + dims[:, None] * SQ2,
-                mask=heads[None, :] < HEADS,
-                other=0.0,
+        if WITH_SCALE:
+            qs = tl.load(QS + row * SQS0 + heads, mask=heads < HEADS, other=0.0).to(
+                tl.float32
             )
-            dot = tl.dot(keys, query, out_dtype=tl.float32)
-            positive = tl.where(heads[None, :] < HEADS, tl.maximum(dot, 0.0), 0.0)
-            scores += tl.sum(positive, axis=1)
-        tl.store(
-            Out + local_row * SO0 + columns * SO1,
-            tl.where(live, scores, -float("inf")),
-            mask=columns < WIDTH,
-        )
+        # Row-bounded page loop: pages past ``visible`` are dead work (masked
+        # dots still execute), so underfilled rows skip them entirely.
+        # Clamp by WIDTH so a violating ``visible`` cannot walk past the table.
+        row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
+        for tile in tl.range(
+            lane_tile,
+            row_tiles,
+            tl.num_programs(1),
+            num_stages=STAGES,
+            loop_unroll_factor=UNROLL,
+        ):
+            page = tile // tiles_per_page
+            offs_p = (tile % tiles_per_page) * BLOCK_N + offs
+            columns = page * PAGE + offs_p
+            live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
+            physical = tl.load(Table + request * ST0 + page * ST1)
+            # Descriptor form: the page is one affine 2D block, and the 64 lanes
+            # past PAGE are zero-filled by boundary_check instead of a mask, so
+            # the scalar pipe does not build 256x128 addresses per page.
+            key_ptr = tl.make_block_ptr(
+                base=K + physical.to(tl.int64) * SK0,
+                shape=(PAGE, 128),
+                strides=(SK1, SK3),
+                offsets=((tile % tiles_per_page) * BLOCK_N, 0),
+                block_shape=(BLOCK_N, 128),
+                order=(1, 0),
+            )
+            keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
+            if WITH_SCALE:
+                ks = tl.load(
+                    KS + physical * SKS0 + offs_p * SKS1,
+                    mask=live,
+                    other=0.0,
+                ).to(tl.float32)
+                prod = tl.dot(query, tl.trans(keys), out_dtype=tl.int32).to(tl.float32)
+                prod = prod * qs[:, None] * ks[None, :]
+            else:
+                prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
+            tl.store(
+                Out + local_row * SO0 + columns * SO1,
+                tl.sum(tl.maximum(prod, 0.0), axis=0),
+                mask=live,
+            )
+
+
+@triton.jit
+def _relu_dot(qh, kt):
+    """Per-head score tile: relu(qh @ k^T); the caller sums the four heads."""
+    return tl.maximum(tl.dot(qh, kt, out_dtype=tl.float32), 0.0)
+
+
+@triton.jit
+def _relu_dot_scaled(qh, kt, qs):
+    """INT8 per-head score tile: ``q_scale * relu(dot)``.
+
+    The int8 dot accumulates exactly in int32.  Both dequant scales are
+    positive, so ``relu(qs * ks * dot) == qs * ks * relu(dot)`` and the
+    per-column ``k_scale`` can be factored out of the four head tiles (applied
+    once by the caller).  This saves three [GROUP_ROWS, BLOCK_N] fp32
+    multiplies per page; it changes the fp32 rounding by ~1e-6 relative.
+    """
+    prod = tl.maximum(tl.dot(qh, kt, out_dtype=tl.int32), 0).to(tl.float32)
+    return prod * qs[:, None]
+
+
+@triton.jit(do_not_specialize=["ROWS", "WIDTH"])
+def _paged_score_group_910b(
+    Q,
+    K,
+    Table,
+    Starts,
+    Visible,
+    Out,
+    QS,
+    KS,
+    NUM_REQUESTS,
+    SQ0: tl.constexpr,
+    SQ1: tl.constexpr,
+    SQ2: tl.constexpr,
+    SK0: tl.constexpr,
+    SK1: tl.constexpr,
+    SK3: tl.constexpr,
+    ST0: tl.constexpr,
+    ST1: tl.constexpr,
+    SO0: tl.constexpr,
+    SO1: tl.constexpr,
+    SQS0: tl.constexpr,
+    SKS0: tl.constexpr,
+    SKS1: tl.constexpr,
+    START_STRIDE: tl.constexpr,
+    HEADS: tl.constexpr,
+    PAGE: tl.constexpr,
+    WIDTH,
+    ROWS,
+    BLOCK_N: tl.constexpr,
+    BLOCK_H: tl.constexpr,
+    GROUP_ROWS: tl.constexpr,
+    WITH_SCALE: tl.constexpr,
+    STAGES: tl.constexpr,
+    UNROLL: tl.constexpr,
+):
+    """Packed score tile for multi-token requests: one page, GROUP_ROWS rows.
+
+    A request's consecutive rows share the same page table, so a page of K is
+    loaded once and multiplied with a ``[GROUP_ROWS, 128]`` q block per head
+    (4 heads, 16 rows = one cube fragment).  The four head tiles are reduced by
+    element-wise adds, which keeps the 4-wide head axis out of a tensor layout
+    (a ``[G, 4, BN]`` reduce scalarises on this backend).
+
+    Requests are walked one by one, so a tile never mixes two requests; the
+    tail of a request (``rows % GROUP_ROWS``) falls back to the per-row body.
+    ``ROWS`` is the chunk row count and rows are chunk-local, matching the
+    per-row kernel's offset contract.
+    """
+    tiles_per_page: tl.constexpr = triton.cdiv(PAGE, BLOCK_N)
+    dims = tl.arange(0, 128)
+    heads = tl.arange(0, BLOCK_H)
+    rows_h = tl.arange(0, GROUP_ROWS)
+    offs = tl.arange(0, BLOCK_N)
+    lane_tile = tl.program_id(1)
+    for request in range(tl.program_id(0), NUM_REQUESTS, tl.num_programs(0)):
+        # int32 keeps the row arithmetic and the store addresses narrow; the
+        # caller guarantees packed rows fit (they index an int32 logits buffer).
+        start = tl.load(Starts + request * START_STRIDE).to(tl.int32)
+        end = tl.load(Starts + (request + 1) * START_STRIDE).to(tl.int32)
+        lo = tl.maximum(start, 0)
+        hi = tl.minimum(end, ROWS)
+        full = (hi - lo) // GROUP_ROWS
+        for group in range(0, full):
+            r0 = lo + group * GROUP_ROWS
+            rows = r0 + rows_h
+            vis = tl.load(Visible + rows)
+            vmax = tl.max(vis, axis=0)
+            # q for the four heads: [GROUP_ROWS, 128] each, loaded once per
+            # group (a page loop would otherwise re-read it 88 times).
+            q0 = tl.load(Q + rows[:, None] * SQ0 + 0 * SQ1 + dims[None, :] * SQ2)
+            q1 = tl.load(Q + rows[:, None] * SQ0 + 1 * SQ1 + dims[None, :] * SQ2)
+            q2 = tl.load(Q + rows[:, None] * SQ0 + 2 * SQ1 + dims[None, :] * SQ2)
+            q3 = tl.load(Q + rows[:, None] * SQ0 + 3 * SQ1 + dims[None, :] * SQ2)
+            if WITH_SCALE:
+                qs0 = tl.load(QS + rows * SQS0 + 0).to(tl.float32)
+                qs1 = tl.load(QS + rows * SQS0 + 1).to(tl.float32)
+                qs2 = tl.load(QS + rows * SQS0 + 2).to(tl.float32)
+                qs3 = tl.load(QS + rows * SQS0 + 3).to(tl.float32)
+            # Bounded by the widest row of the group; narrower rows mask their
+            # store below, so the extra pages are loaded but never written.
+            row_tiles = tl.cdiv(tl.minimum(vmax, WIDTH), PAGE) * tiles_per_page
+            for tile in tl.range(
+                lane_tile,
+                row_tiles,
+                tl.num_programs(1),
+                num_stages=STAGES,
+                loop_unroll_factor=UNROLL,
+            ):
+                page = tile // tiles_per_page
+                offs_p = (tile % tiles_per_page) * BLOCK_N + offs
+                columns = page * PAGE + offs_p
+                live = (offs_p < PAGE) & (columns < WIDTH) & (columns < vmax)
+                physical = tl.load(Table + request * ST0 + page * ST1)
+                key_ptr = tl.make_block_ptr(
+                    base=K + physical.to(tl.int64) * SK0,
+                    shape=(PAGE, 128),
+                    strides=(SK1, SK3),
+                    offsets=((tile % tiles_per_page) * BLOCK_N, 0),
+                    block_shape=(BLOCK_N, 128),
+                    order=(1, 0),
+                )
+                keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
+                kt = tl.trans(keys)
+                if WITH_SCALE:
+                    ks = tl.load(
+                        KS + physical * SKS0 + offs_p * SKS1,
+                        mask=live,
+                        other=0.0,
+                    ).to(tl.float32)
+                    prod = _relu_dot_scaled(q0, kt, qs0)
+                    prod += _relu_dot_scaled(q1, kt, qs1)
+                    prod += _relu_dot_scaled(q2, kt, qs2)
+                    prod += _relu_dot_scaled(q3, kt, qs3)
+                    prod = prod * ks[None, :]
+                else:
+                    prod = _relu_dot(q0, kt)
+                    prod += _relu_dot(q1, kt)
+                    prod += _relu_dot(q2, kt)
+                    prod += _relu_dot(q3, kt)
+                tl.store(
+                    Out + rows[:, None] * SO0 + columns[None, :] * SO1,
+                    prod,
+                    mask=live[None, :] & (columns[None, :] < vis[:, None]),
+                )
+        # Request tail: not enough rows for a packed tile.
+        for row in range(lo + full * GROUP_ROWS, hi):
+            visible = tl.load(Visible + row)
+            query = tl.load(
+                Q + row * SQ0 + heads[:, None] * SQ1 + dims[None, :] * SQ2,
+                mask=heads[:, None] < HEADS,
+                other=0,
+            )
+            if WITH_SCALE:
+                qs = tl.load(QS + row * SQS0 + heads, mask=heads < HEADS, other=0.0).to(
+                    tl.float32
+                )
+            row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
+            for tile in tl.range(
+                lane_tile,
+                row_tiles,
+                tl.num_programs(1),
+                num_stages=STAGES,
+                loop_unroll_factor=UNROLL,
+            ):
+                page = tile // tiles_per_page
+                offs_p = (tile % tiles_per_page) * BLOCK_N + offs
+                columns = page * PAGE + offs_p
+                live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
+                physical = tl.load(Table + request * ST0 + page * ST1)
+                key_ptr = tl.make_block_ptr(
+                    base=K + physical.to(tl.int64) * SK0,
+                    shape=(PAGE, 128),
+                    strides=(SK1, SK3),
+                    offsets=((tile % tiles_per_page) * BLOCK_N, 0),
+                    block_shape=(BLOCK_N, 128),
+                    order=(1, 0),
+                )
+                keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
+                if WITH_SCALE:
+                    ks = tl.load(
+                        KS + physical * SKS0 + offs_p * SKS1,
+                        mask=live,
+                        other=0.0,
+                    ).to(tl.float32)
+                    prod = tl.dot(query, tl.trans(keys), out_dtype=tl.int32).to(
+                        tl.float32
+                    )
+                    prod = prod * qs[:, None] * ks[None, :]
+                else:
+                    prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
+                tl.store(
+                    Out + row * SO0 + columns * SO1,
+                    tl.sum(tl.maximum(prod, 0.0), axis=0),
+                    mask=live,
+                )
 
 
 def _score(
-    q, cache, table, starts, visible, output, *, offset=0, programs=None, owners=None
+    q,
+    cache,
+    table,
+    starts,
+    visible,
+    output,
+    *,
+    offset=0,
+    programs=None,
+    owners=None,
+    q_scale=None,
+    k_scale=None,
+    identity_owners=False,
+    max_query_len=None,
 ):
     """Write unscaled FP32 scores; output rows select a chunk of packed Q."""
-    if q.device.type != "npu" or q.dtype != torch.bfloat16 or cache.dtype != q.dtype:
-        raise NotImplementedError("Ascend QSA requires NPU BF16 Q/K")
+    if q.device.type != "npu" or q.dtype not in (torch.bfloat16, torch.int8):
+        raise NotImplementedError("Ascend QSA requires NPU BF16/INT8 Q/K")
+    if cache.dtype != q.dtype:
+        raise ValueError("Ascend QSA requires matching Q/K dtype")
+    if (q_scale is None) != (k_scale is None):
+        raise ValueError("Ascend QSA requires both q_scale and k_scale or neither")
+    if (q.dtype == torch.int8) != (q_scale is not None):
+        raise ValueError("Ascend QSA int8 requires q_scale and k_scale")
     if q.ndim != 3 or q.shape[-1] != 128 or not 1 <= q.shape[1] <= 64:
         raise ValueError("Ascend QSA supports D128 and H1..64")
     if cache.ndim != 4 or cache.shape[2:] != (1, 128):
@@ -223,36 +583,100 @@ def _score(
         return output
     if not visible.is_contiguous():
         raise ValueError("Visibility must be contiguous")
-    if owners is None:
-        owners = _build_owners(q, table, starts)
     # Other layouts and workloads retain the conservative tile.
     block_n = _score_block_n(q, cache, table, width)
+    block_h = max(16, triton.next_power_of_2(q.shape[1]))
     if programs is None:
         index = q.device.index
         if index is None:
             index = torch.npu.current_device()
         programs = _score_programs(index)
-    grid = (min(programs, rows * triton.cdiv(width, block_n)),)
+    # Multi-token requests share a page table across their rows, so a page of K
+    # can serve _SCORE_GROUP_ROWS rows at once.  Only the page-aligned 4-head
+    # kernel has the packed tile; everything else keeps the per-row kernel.
+    requests = table.shape[0]
+    use_group = (
+        _SCORE_GROUP_OK
+        and offset == 0
+        and not identity_owners
+        and q.shape[1] == 4
+        and block_n == 256
+        and rows >= _SCORE_GROUP_ROWS
+        and (max_query_len or 0) >= _SCORE_GROUP_ROWS
+    )
+    if not use_group and not identity_owners and owners is None:
+        owners = _build_owners(q, table, starts)
+    with_scale = q_scale is not None
+    if use_group:
+        # One program per request (plus a page-lane split for small batches).
+        grid0 = min(programs, requests)
+        grid = (grid0, max(1, programs // grid0))
+        _paged_score_group_910b[grid](
+            q,
+            cache,
+            table,
+            starts,
+            visible,
+            output,
+            q_scale if with_scale else q,
+            k_scale if with_scale else q,
+            requests,
+            *q.stride(),
+            cache.stride(0),
+            cache.stride(1),
+            cache.stride(3),
+            *table.stride(),
+            *output.stride(),
+            q_scale.stride(0) if with_scale else 0,
+            k_scale.stride(0) if with_scale else 0,
+            k_scale.stride(1) if with_scale else 0,
+            START_STRIDE=starts.stride(0),
+            HEADS=q.shape[1],
+            PAGE=cache.shape[1],
+            WIDTH=width,
+            ROWS=rows,
+            BLOCK_N=block_n,
+            BLOCK_H=block_h,
+            GROUP_ROWS=_SCORE_GROUP_ROWS,
+            WITH_SCALE=with_scale,
+            STAGES=_SCORE_STAGES,
+            UNROLL=_SCORE_UNROLL,
+            num_warps=_SCORE_NUM_WARPS,
+        )
+        return output
+    # Row-parallel grid plus a split of the page loop when rows < programs.
+    grid0 = min(programs, rows)
+    grid = (grid0, max(1, programs // grid0))
     _paged_score_910b[grid](
         q,
         cache,
         table,
-        owners,
+        owners if owners is not None else q,
         visible,
         output,
+        q_scale if with_scale else q,
+        k_scale if with_scale else q,
         *q.stride(),
         cache.stride(0),
         cache.stride(1),
         cache.stride(3),
         *table.stride(),
         *output.stride(),
+        q_scale.stride(0) if with_scale else 0,
+        k_scale.stride(0) if with_scale else 0,
+        k_scale.stride(1) if with_scale else 0,
         HEADS=q.shape[1],
         PAGE=cache.shape[1],
         WIDTH=width,
         OFFSET=offset,
         ROWS=rows,
         BLOCK_N=block_n,
-        num_warps=4,
+        BLOCK_H=block_h,
+        WITH_SCALE=with_scale,
+        STAGES=_SCORE_STAGES,
+        UNROLL=_SCORE_UNROLL,
+        IDENTITY_OWNERS=identity_owners,
+        num_warps=_SCORE_NUM_WARPS,
     )
     return output
 
@@ -268,8 +692,10 @@ def qsa_select_paged_prefill(
     max_query_len: int,
     block_indices: torch.Tensor,
     max_seq_len: int,
+    q_scale: torch.Tensor | None = None,
+    k_scale: torch.Tensor | None = None,
 ) -> None:
-    """Write compressed-group indices for packed BF16 prefill queries.
+    """Write compressed-group indices for packed BF16/INT8 prefill queries.
 
     Q is [rows,H,128], H=1..64; K is [pages,page_size,1,128]. Metadata
     and all operands reside on the same NPU. Request offsets may start
@@ -279,6 +705,15 @@ def qsa_select_paged_prefill(
     Visibility must be contiguous. Output must not overlap inputs.
     Output is contiguous int32 [rows,token_topk//compress_ratio], padded
     with -1. Selection order and tie-breaking are unspecified.
+
+    INT8 variant: ``q``/``k_cache`` are int8 and carry dequant scales —
+    ``q_scale`` [rows,H] and ``k_scale`` [pages,page_size,1] (fp16/fp32),
+    scoring per CANN QuantLightningIndexer: ``relu(dot*q_scale*k_scale)``
+    summed over heads. BF16 calls must not pass scales.
+
+    When the whole compressed width fits in ``token_topk//compress_ratio``
+    every visible column is selected, so the scores are skipped entirely
+    and the indices are written directly.
     """
     for name, value in (
         ("token_topk", token_topk),
@@ -293,12 +728,12 @@ def qsa_select_paged_prefill(
     k = token_topk // compress_ratio
     if k not in (512, 1024, 2048):
         raise NotImplementedError("Group TopK must be 512, 1024 or 2048")
-    if q.device.type != "npu" or q.dtype != torch.bfloat16:
-        raise NotImplementedError("Ascend QSA currently supports BF16 on NPU")
+    if q.device.type != "npu" or q.dtype not in (torch.bfloat16, torch.int8):
+        raise NotImplementedError("Ascend QSA supports BF16/INT8 on NPU")
     if q.ndim != 3 or q.shape[2] != 128 or not 1 <= q.shape[1] <= 64:
         raise NotImplementedError("Ascend QSA supports H1..64 and D128")
     if k_cache.dtype != q.dtype or k_cache.ndim != 4 or k_cache.shape[2:] != (1, 128):
-        raise ValueError("Expected BF16 cache [pages,page_size,1,128]")
+        raise ValueError("Expected same-dtype cache [pages,page_size,1,128]")
     if q.requires_grad or k_cache.requires_grad:
         raise NotImplementedError("QSA selection is inference-only")
     if any(
@@ -325,6 +760,31 @@ def qsa_select_paged_prefill(
         or not block_indices.is_contiguous()
     ):
         raise ValueError("Output must be contiguous int32 [rows,group_topk]")
+    is_int8 = q.dtype == torch.int8
+    if (q_scale is None) != (k_scale is None):
+        raise ValueError("Pass both q_scale and k_scale, or neither")
+    if is_int8 != (q_scale is not None):
+        raise ValueError(
+            "INT8 q/k_cache require q_scale and k_scale; BF16 must not pass them"
+        )
+    if is_int8:
+        scales = (("q_scale", q_scale), ("k_scale", k_scale))
+        for name, scale in scales:
+            if scale.dtype not in (torch.float16, torch.float32):
+                raise ValueError(f"{name} must be fp16/fp32, got {scale.dtype}")
+        if q_scale.shape != (rows, q.shape[1]):
+            raise ValueError(
+                f"q_scale must be {(rows, q.shape[1])}, got {tuple(q_scale.shape)}"
+            )
+        if k_scale.shape != k_cache.shape[:3]:
+            raise ValueError(
+                f"k_scale must be {tuple(k_cache.shape[:3])}, "
+                f"got {tuple(k_scale.shape)}"
+            )
+        if q_scale.stride() != (q.shape[1], 1):
+            raise ValueError("q_scale must be contiguous")
+        if k_scale.stride(-1) != 1 or k_scale.stride(1) != 1:
+            raise ValueError("k_scale must be contiguous")
     if max_query_len < 0 or max_seq_len < 0:
         raise ValueError("Maximum lengths must be nonnegative")
     if not rows:
@@ -348,23 +808,37 @@ def qsa_select_paged_prefill(
         raise ValueError("Invalid logits budget") from exc
     if budget_mb < 0:
         raise ValueError("Logits budget must be nonnegative")
-    chunk_cap = _prefill_chunk_cap(q, k_cache, page_table, query_start_loc, width, k)
-    chunk_rows = min(rows, chunk_cap, max(1, budget_mb * 1024 * 1024 // (width * 4)))
+    if width <= k:
+        # Select-all: every visible column fits, so the scores cannot affect
+        # the result.  Same fast path as decode; one tiny kernel, no score/TopK.
+        _fill_visible_indices[(rows,)](visible_blocks, block_indices, k, _FILL_BLOCK)
+        return
+    # One chunk unless the FP32 logits would exceed the workspace budget; the
+    # old 16/32-row cap turned a 512-row batch into ~80 launches.
+    chunk_rows = min(rows, max(1, budget_mb * 1024 * 1024 // (width * 4)))
+    # Packed queries with exactly one row per request: owner(row) == row, so
+    # the owners kernel and its buffer are skipped entirely.
+    identity_owners = max_query_len == 1 and page_table.shape[0] == rows
     with torch.npu.device(q.device):
-        owners = _build_owners(q, page_table, query_start_loc)
-        logits = torch.empty((chunk_rows, width), device=q.device, dtype=torch.float32)
+        owners = (
+            None if identity_owners else _build_owners(q, page_table, query_start_loc)
+        )
+        # No tail slack: the shared top-k always runs its pad kernel.
+        pad_slack = 0
+        flat = _get_logits(chunk_rows, width, q.device, pad_slack)
+        logits = flat[: chunk_rows * width].view(chunk_rows, width)
         # Every row selects from [0, visible_blocks[row]), so the TLE range
         # pipeline needs no ranges kernel: hand it a zero row-start buffer and
         # the visibility counts as row ends (same trick as the decode op).
-        row_starts = (
-            torch.zeros((chunk_rows,), dtype=torch.int32, device=q.device)
-            if _TLE_TOPK_OK
-            else None
-        )
+        row_starts = _get_row_starts(q.device, chunk_rows) if _TLE_TOPK_OK else None
         workspace = (
-            None
-            if _TLE_TOPK_OK
-            else torch.empty((1024 * 1024,), device=q.device, dtype=torch.uint8)
+            torch.empty((1024 * 1024,), device=q.device, dtype=torch.uint8)
+            if (
+                not _TLE_TOPK_OK
+                or rows > _QSA_SEGSORT_ROWS
+                or not _qsa_segsort_exact(width)
+            )
+            else None
         )
         for first in range(0, rows, chunk_rows):
             count = min(chunk_rows, rows - first)
@@ -380,8 +854,16 @@ def qsa_select_paged_prefill(
                 chunk,
                 offset=first,
                 owners=owners,
+                q_scale=q_scale,
+                k_scale=k_scale,
+                identity_owners=identity_owners,
+                max_query_len=max_query_len,
             )
-            if _TLE_TOPK_OK:
+            if (
+                _TLE_TOPK_OK
+                and count <= _QSA_SEGSORT_ROWS
+                and _qsa_segsort_exact(width)
+            ):
                 _tle_top_k_with_ranges(
                     chunk,
                     row_starts[:count],
