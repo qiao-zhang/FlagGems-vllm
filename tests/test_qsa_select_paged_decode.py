@@ -1229,6 +1229,7 @@ def test_ascend_decode_grouped_workspace_dtype():
 def test_ascend_decode_scratch_cache_bounded(monkeypatch):
     mod = _decode_backend_module()
     dev = torch.empty(1, device=device).device
+    monkeypatch.setattr(mod, "_GROUPED_WS_DTYPE", torch.float32)
     budget = 64 * 1024 * 1024
     monkeypatch.setattr(mod, "_SCRATCH_BUDGET_BYTES", budget)
     mod._scratch_reset()
@@ -1288,15 +1289,49 @@ def test_ascend_decode_scratch_cache_bounded(monkeypatch):
     [(16, 128, False), (8, 88, True)],
     ids=["per-page", "grouped"],
 )
-def test_ascend_decode_two_streams_do_not_share_scratch(rows, max_pages, grouped):
+def test_ascend_decode_two_streams_do_not_share_scratch(
+    monkeypatch, rows, max_pages, grouped
+):
     if not hasattr(torch.npu, "Stream"):
         pytest.skip("torch.npu.Stream unavailable")
     mod = _decode_backend_module()
-    geometry = mod._grouped_geometry(rows, max_pages * 192, 192, 1, 512, False, True)
+    page_size = 192 if grouped else PAGE_SIZE
+    args1 = make_inputs(
+        rows,
+        1,
+        4,
+        max_pages,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=11,
+        page_size=page_size,
+    )
+    args2 = make_inputs(
+        rows,
+        1,
+        4,
+        max_pages,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=12,
+        page_size=page_size,
+    )
+    # Derive the geometry from the tensors the operator will actually see.
+    actual_page = args1[1].shape[1]
+    columns = args1[2].shape[1] * actual_page
+    geometry = mod._grouped_geometry(rows, columns, actual_page, 1, 512, False, True)
     if grouped and geometry is None:
         pytest.skip("grouped path unavailable on this build")
-    args1 = make_inputs(rows, 1, 4, max_pages, 2048, 4, torch.bfloat16, seed=11)
-    args2 = make_inputs(rows, 1, 4, max_pages, 2048, 4, torch.bfloat16, seed=12)
+    calls = []
+    original = mod._run_grouped_score_select
+
+    def counted(*a, **k):
+        calls.append(1)
+        return original(*a, **k)
+
+    monkeypatch.setattr(mod, "_run_grouped_score_select", counted)
     qsa_select_paged_decode(*args1)
     qsa_select_paged_decode(*args2)
     torch.npu.synchronize()
@@ -1314,6 +1349,10 @@ def test_ascend_decode_two_streams_do_not_share_scratch(rows, max_pages, grouped
         torch.npu.synchronize()
         assert torch.equal(args1[7], expected1)
         assert torch.equal(args2[7], expected2)
+    if grouped:
+        assert calls, "grouped case must actually take the grouped route"
+    else:
+        assert not calls, "per-page case must not take the grouped route"
 
 
 def _tie_grouped_inputs(rows):
