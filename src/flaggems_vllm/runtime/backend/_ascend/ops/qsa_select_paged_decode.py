@@ -165,8 +165,7 @@ _SCORE_MID_LANES = 3
 # next group's dots, so the separate top-k stage leaves the critical path.
 # Measured on 910B4 (rows=512, columns=16896, full visible): score+segsort
 # 3229 us -> grouped 2361 us + merge 110 us = 2514 us (-22%), capture
-# 0.99999; see docs/qsa_optimization_handbook/10_experiments_not_landed.md
-# section 10.12.
+# 0.99999; see docs/qsa_guide/04_把选择藏进打分.md.
 #
 # Group geometry: GP pages per group with GP*PAGE_SIZE <= SEG (the pow2 sort
 # width), so a group is never split across programs.  The shared merge kernel

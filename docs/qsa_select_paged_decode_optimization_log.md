@@ -2403,7 +2403,7 @@ K tile 32 KiB/页 × 33,800 页 ≈ 1.08 GB；`k_scale` 384 B/页 ≈ 13 MB（�
 
 ### AA.3 文档整理
 
-新增 `docs/qsa_optimization_handbook/`（13 篇）：总览/术语/索引 + 9 篇"每种已落地优化"
+新增 `docs/qsa_optimization_handbook/`（13 篇，**已于 2026-12-08 被 `docs/qsa_guide/` 取代并删除**）：总览/术语/索引 + 9 篇"每种已落地优化"
 （工作项与页 tile、并行形状、流水参数、dot M、K 载入、int8 尾巴、选择 segmerge、
 prefill 分组、host/workspace）+ 2 篇"没落地的实验"与"厂商 AscendC 对照" +
 1 篇"工具链缺陷与最小复现"。每篇统一结构：机会 → 优化前源码（就地注释）→
@@ -2468,3 +2468,21 @@ case；建议加一个 16384 页的 shape 把这条切换纳入回归。
    - 修正 4 处过时注释：kernel docstring 里"bf16 加四条页 lane（grid[1]=4）"、
      `_SCORE_PAGE_LANES` 说"两种 dtype 都是 2"（int8 在 rows>=256 会降到 1）、
      `_SCORE_UNROLL` 的"unroll 8 在 512 回退"（只对 bf16/默认 num_stages 成立）。
+
+## AC. 文档重写（2026-12-08）
+
+旧手册（`docs/qsa_optimization_handbook/`，15 篇）被认为"看不懂、要点散、缺数学"。
+重写为 `docs/qsa_guide/`（11 篇、约 2000 行），按"从零讲起"组织：
+
+- `00` 硬件与成本模型（三条账：乘加/字节/每页固定开销），术语与路由；
+- `01` 数学定义 + 规模账 + 朴素实现 + 优化路线图；
+- `02`~`06` 每个优化一篇：**优化前源码 → 数学推导 → 优化后源码（就地注释）→ 数据 → 边界**；
+- `07` 没落地的主意（完全融合、TensorView、手写流水、sub_vec_id、fixpipe 反量化、
+  radix、两页 tile、融合 merge），每条都讲"希望/做了什么/结果/为什么"；
+- `08` 与 CANN AscendC 对照（源码位置、常量、k 扫平的推导、M=4 澄清、可搬/不可搬）；
+- `09` 工具链缺陷（每条带最小复现）+ 测量口径的坑；
+- `10` 附录：全部公式、术语表、代码地图、复现命令、当前状态。
+
+写作约定：所有"快 x%"来自同进程交替 A/B；源码片段保留真实变量名并加中文就地注释；
+每章末尾的"教训"是可泛化的部分。旧目录已删除（`git rm`），历史过程性
+文档（reports.txt / optimization_log / qsa_decode_vs_cann_* 等）保留。
