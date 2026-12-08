@@ -48,7 +48,16 @@
 
 ---
 
-## 2. 每篇的结构
+## 2. 先通读代码，再看单点
+
+如果不熟悉这两个算子，建议先读 `docs/qsa_guide/walkthrough/decode.md` 或
+`docs/qsa_guide/walkthrough/prefill.md`：那两篇顺着一次调用把 host 决策、kernel、top-k
+走完，并给出字节/MAC/workspace 的完整推导。本篇的每一节都可以当作那两篇某一处的
+"展开细节"。
+
+---
+
+## 3. 每篇的结构
 
 - **一句话结论**：这个改动赚的是什么（延迟、字节、发射次数、critical path）。
 - **先补概念**：把用到的术语（页、work item、lane、M/N/K、UB、fixpipe）讲清楚再进代码。
@@ -60,7 +69,7 @@
 
 ---
 
-## 3. 怎么跑
+## 4. 怎么跑
 
 ```bash
 cd /workspace/FlagGems-vllm
@@ -86,7 +95,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src PATCH_V4=1 \
 
 ---
 
-## 4. 两条分支与完整工作分支的关系
+## 5. 两条分支与完整工作分支的关系
 
 - `pr/qsa-decode` / `pr/qsa-prefill`：可提交的代码（不含文档，也不含 `persistent_topk` 的改动——
   那个算子的优化按约定由它的负责人单独提交）。
