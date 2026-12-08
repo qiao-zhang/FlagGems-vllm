@@ -75,8 +75,9 @@ Use pairs of these to prove which route a benchmark actually took.
 
 - `tests/test_qsa_select_paged_{decode,prefill}.py`: accuracy vs torch reference,
   capture/set checks, route-geometry tests, workspace tests.
-- `tests/qsa_select_paged_prefill_utils.py` + `qsa_native_reference.py`: native
-  reference (skips if the worker script is absent).
+- `tests/qsa_select_paged_prefill_utils.py`: pinned-vLLM in-process reference
+  (skips when vLLM is not installed; the isolated adapter was removed because
+  its worker script was never committed).
 - `benchmark/test_qsa_select_paged_{decode,prefill}.py` with
   `benchmark/qsa_cann_ascend_baseline.py`: same-process A/B vs CANN.
 - Profiling dumps (`export_only_prof_dir/`, `extra-info/`) are artifacts; keep

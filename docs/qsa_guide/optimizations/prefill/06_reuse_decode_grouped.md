@@ -1,6 +1,6 @@
 # Prefill 优化 6：dql=1 的宽 bf16 复用 decode 的 grouped 路径
 
-> 对应提交：`pr/qsa-prefill` 的 `6c893b6`（上一步 `1504405`，也是 prefill 分支的最后一个提交）。
+> 对应提交：`pr/qsa-prefill` 的 `053b318`（上一步 `8d35533`，也是 prefill 分支的最后一个提交）。
 
 **一句话结论**：prefill 最弱的几个 case 是 `128/256/512 × 16896` 的 bf16——它们的时间
 花在串行的 top-k 上。而 `dql=1` 的 prefill chunk **在形状上就是 decode**：

@@ -1,6 +1,6 @@
 # Prefill 优化 3：把 prefill dot 的 M 收到真实 head 数
 
-> 对应提交：`pr/qsa-prefill` 的 `d4352af`（上一步 `0213b3b`）。
+> 对应提交：`pr/qsa-prefill` 的 `224eef0`（上一步 `c15ece8`）。
 > 和 `decode/02` 是同一个发现，只是作用在 prefill 的两个 kernel 上。
 
 **一句话结论**：per-row prefill kernel 把 4 个 indexer head 补齐到 `BLOCK_H=16`，

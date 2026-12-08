@@ -1,6 +1,6 @@
 # Prefill 优化 4：宽 chunk 直连共享 segsort（4 次发射变 3 次）
 
-> 对应提交：`pr/qsa-prefill` 的 `9349ab8`（上一步 `d4352af`）。
+> 对应提交：`pr/qsa-prefill` 的 `13ff7b6`（上一步 `224eef0`）。
 > 与 `decode/03` 的第三小节是同一个改动，只是作用在 prefill 的 chunk 上。
 
 **一句话结论**：prefill 的 chunk 超过 64 行时，共享 top-k 的入口会切到 ~11 次发射的

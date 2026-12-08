@@ -36,12 +36,12 @@
 | # | 文档 | 分支提交 | 主题 |
 | --- | --- | --- | --- |
 | 0 | — | `8de511a` | 基线实现（未优化） |
-| 1 | [prefill/01](prefill/01_chunk_packing_blockptr.md) | `96b102a` | chunk 预算、16 行打包、block_ptr、unroll/两波 |
-| 2 | [prefill/02](prefill/02_topk_workspace_and_skips.md) | `0213b3b` | top-k workspace/行基址修复、跳过 owners 与全选行 |
-| 3 | [prefill/03](prefill/03_dot_m_narrow.md) | `d4352af` | prefill dot 的 M 收到真实 head 数 |
-| 4 | [prefill/04](prefill/04_segsort_route.md) | `9349ab8` | 宽 chunk 直连共享 segsort（3 次发射） |
-| 5 | [prefill/05](prefill/05_page192.md) | `1504405` | 页宽 192 做 tile |
-| 6 | [prefill/06](prefill/06_reuse_decode_grouped.md) | `6c893b6` | dql=1 宽 bf16 复用 decode 的 grouped 路径 |
+| 1 | [prefill/01](prefill/01_chunk_packing_blockptr.md) | `f023082` | chunk 预算、16 行打包、block_ptr、unroll/两波 |
+| 2 | [prefill/02](prefill/02_topk_workspace_and_skips.md) | `c15ece8` | top-k workspace/行基址修复、跳过 owners 与全选行 |
+| 3 | [prefill/03](prefill/03_dot_m_narrow.md) | `224eef0` | prefill dot 的 M 收到真实 head 数 |
+| 4 | [prefill/04](prefill/04_segsort_route.md) | `13ff7b6` | 宽 chunk 直连共享 segsort（3 次发射） |
+| 5 | [prefill/05](prefill/05_page192.md) | `8d35533` | 页宽 192 做 tile |
+| 6 | [prefill/06](prefill/06_reuse_decode_grouped.md) | `053b318` | dql=1 宽 bf16 复用 decode 的 grouped 路径 |
 
 `#0` 是"优化前"的对照基线：想看某个优化到底加了什么，直接
 `git diff <上一个提交> <当前提交>` 即可，文档里引用的就是这些 hunk。

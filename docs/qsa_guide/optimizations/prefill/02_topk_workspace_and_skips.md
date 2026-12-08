@@ -1,6 +1,6 @@
 # Prefill 优化 2：top-k workspace 与 grouped 行基址修复、跳过 owners、跳过全选行
 
-> 对应提交：`pr/qsa-prefill` 的 `0213b3b`（上一步 `96b102a`）。
+> 对应提交：`pr/qsa-prefill` 的 `c15ece8`（上一步 `f023082`）。
 > 这次不是"再快一点"，而是"先把两个会静默出错的坑填掉，再顺手省两次工作"。
 
 **一句话结论**：prefill 原来给 `persistent_topk` 只留了 1 MiB workspace（约 61 行），

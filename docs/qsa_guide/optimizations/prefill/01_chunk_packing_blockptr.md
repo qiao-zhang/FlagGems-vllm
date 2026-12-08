@@ -1,6 +1,6 @@
 # Prefill 优化 1：chunk 预算、16 行打包、block_ptr、unroll 与两波
 
-> 对应提交：`pr/qsa-prefill` 的 `96b102a`（基线 `8de511a`）。
+> 对应提交：`pr/qsa-prefill` 的 `f023082`（基线 `8de511a`）。
 > 这是 prefill 分支的第一个性能提交，内容很密：host 侧的 chunk/workspace、kernel 侧的
 > 16 行打包和 `make_block_ptr`、以及流水参数。下文按"host 开销 → 搬运 → 流水"拆开讲。
 
