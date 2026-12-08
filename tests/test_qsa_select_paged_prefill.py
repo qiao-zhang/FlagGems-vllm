@@ -1012,6 +1012,51 @@ def test_ascend_prefill_grouped_rows(contexts, dql, int8):
 
 
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_grouped_skips_owners(monkeypatch):
+    """A single-chunk grouped call must not build the owners buffer."""
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    args, capacity = ascend_make_inputs((4096, 2048), dql=16, seed=41)
+    calls = []
+    original = mod._build_owners
+
+    def counting(*a, **k):
+        calls.append(1)
+        return original(*a, **k)
+
+    monkeypatch.setattr(mod, "_build_owners", counting)
+    assert op(*args) is None
+    assert not calls
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_grouped_rows_nonzero_start():
+    # Packed q/visible/output are zero-based while query_start_loc may start
+    # above zero; the grouped kernel has to rebase every request offset.
+    args, capacity = ascend_make_inputs((4096, 2048), dql=16, seed=113)
+    args = list(args)
+    args[3] = args[3] + 113
+    args = tuple(args)
+    assert op(*args) is None
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_radix_topk_workspace(monkeypatch):
+    # persistent_topk's radix route batches rows by workspace capacity and does
+    # not offset later batches, so one call's workspace must hold every row.
+    monkeypatch.setenv("FLAGGEMS_ASCEND_PTK_PATH", "radix")
+    args, capacity = ascend_make_inputs((8192,) * 40, dql=2, seed=43)
+    assert args[0].shape[0] > 64  # wide enough to leave the TLE segsort window
+    assert op(*args) is None
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_underfilled_and_mixed_rows():
     # visible <= block_topk rows must select everything; 0 selects nothing.
     visible = [0, 1, 511, _ASCEND_BLOCK_TOPK, _ASCEND_BLOCK_TOPK + 1, 1024]
