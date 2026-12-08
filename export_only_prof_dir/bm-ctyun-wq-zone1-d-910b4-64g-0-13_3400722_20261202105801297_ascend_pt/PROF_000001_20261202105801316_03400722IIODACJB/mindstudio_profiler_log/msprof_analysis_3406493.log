@@ -1,0 +1,156 @@
+2026-12-02 10:58:02 [INFO] [3406493] [3406493] [time_logger.h:32] DeviceContextEntry  start
+2026-12-02 10:58:02 [INFO] [3406493] [3406497] [parser.cpp:138] notify: no files pattern, don't need to parse
+2026-12-02 10:58:02 [INFO] [3406493] [3406495] [parser.cpp:138] notify: no files pattern, don't need to parse
+2026-12-02 10:58:02 [INFO] [3406493] [3406497] [lpm_info_parser.cpp:97] LpmInfo structCount is: 0
+2026-12-02 10:58:02 [INFO] [3406493] [3406495] [freq_parser.cpp:69] FreqProfileData structCount is : 0
+2026-12-02 10:58:02 [INFO] [3406493] [3406497] [parser.cpp:202] Parser is completed!
+2026-12-02 10:58:02 [INFO] [3406493] [3406495] [freq_parser.cpp:131] Freq.data parser is completed, begin to save data into dataInventory!
+2026-12-02 10:58:02 [INFO] [3406493] [3406495] [parser.cpp:202] Parser is completed!
+2026-12-02 10:58:02 [INFO] [3406493] [3406497] [process_control.cpp:331] Level[0]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406495] [process_control.cpp:331] Level[1]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406493] [3406498] [load_stream_expand_spec_data.cpp:49] There is no /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/..///host//sqlite/stream_expand_spec.db
+2026-12-02 10:58:02 [INFO] [3406493] [3406499] [lpm_info_persistence.cpp:89] LpmInfo data is empty, don't need to persistence
+2026-12-02 10:58:02 [INFO] [3406493] [3406496] [process_control.cpp:331] Level[2]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406500] [freq_persistence.cpp:55] The freq is default data no need to persistence!
+2026-12-02 10:58:02 [INFO] [3406493] [3406498] [process_control.cpp:331] Level[3]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [parser.cpp:138] notify: no files pattern, don't need to parse
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [ts_track_parser.cpp:87] TsTrack structCount: 0
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [parser.cpp:202] Parser is completed!
+2026-12-02 10:58:02 [INFO] [3406493] [3406501] [parser.cpp:138] notify: no files pattern, don't need to parse
+2026-12-02 10:58:02 [INFO] [3406493] [3406501] [aicpu_parser.cpp:82] aicpu structCount: 0
+2026-12-02 10:58:02 [INFO] [3406493] [3406501] [aicpu_parser.cpp:104] AicpuParser inject streamIdMap, size=0.
+2026-12-02 10:58:02 [INFO] [3406493] [3406501] [aicpu_parser.cpp:109] AicpuParser inject aicpuData, count=0.
+2026-12-02 10:58:02 [INFO] [3406493] [3406499] [process_control.cpp:331] Level[4]Release Data Types: N8Analysis6Domain14HalLpmInfoDataE 
+2026-12-02 10:58:02 [INFO] [3406493] [3406501] [parser.cpp:202] Parser is completed!
+2026-12-02 10:58:02 [INFO] [3406493] [3406503] [parser.cpp:138] notify: no files pattern, don't need to parse
+2026-12-02 10:58:02 [INFO] [3406493] [3406503] [ffts_profile_parser.cpp:90] FftsProfileData structCount is : 0
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [process_control.cpp:331] Level[5]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406503] [ffts_profile_parser.cpp:107] Ffts_profile.data parser is completed, begin to save data into dataInventory!
+2026-12-02 10:58:02 [INFO] [3406493] [3406504] [parser.cpp:138] notify: no files pattern, don't need to parse
+2026-12-02 10:58:02 [INFO] [3406493] [3406503] [parser.cpp:202] Parser is completed!
+2026-12-02 10:58:02 [INFO] [3406493] [3406504] [stars_soc_parser.cpp:95] StarsSoc structCount: 0
+2026-12-02 10:58:02 [INFO] [3406493] [3406495] [step_trace_process.cpp:228] Start to process step trace data
+2026-12-02 10:58:02 [INFO] [3406493] [3406500] [process_control.cpp:331] Level[6]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406493] [3406495] [step_trace_process.cpp:241] stepData is empty
+2026-12-02 10:58:02 [INFO] [3406493] [3406497] [ts_track_persistence.cpp:175] Save tsTrack data success, size is 0
+2026-12-02 10:58:02 [INFO] [3406493] [3406504] [parser.cpp:202] Parser is completed!
+2026-12-02 10:58:02 [INFO] [3406493] [3406501] [process_control.cpp:331] Level[7]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406495] [process_control.cpp:331] Level[8]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406496] [step_trace_persistence.cpp:111] Start to process /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/step_trace.db.
+2026-12-02 10:58:02 [INFO] [3406493] [3406499] [trace_persistence.cpp:360] Start to process /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/trace.db.
+2026-12-02 10:58:02 [INFO] [3406493] [3406503] [process_control.cpp:331] Level[9]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406493] [3406496] [step_trace_persistence.cpp:65] StepTraceTasks is empty.
+2026-12-02 10:58:02 [WARN] [3406493] [3406499] [trace_persistence.cpp:246] StepTraceTasks is empty.
+2026-12-02 10:58:02 [INFO] [3406493] [3406498] [pmu_modeling.cpp:60] PMU modeling has done!
+2026-12-02 10:58:02 [WARN] [3406493] [3406499] [trace_persistence.cpp:288] StepTraceTasks is empty.
+2026-12-02 10:58:02 [WARN] [3406493] [3406496] [step_trace_persistence.cpp:85] halTrackData is empty.
+2026-12-02 10:58:02 [INFO] [3406493] [3406497] [process_control.cpp:331] Level[10]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406493] [3406499] [trace_persistence.cpp:320] halTrackData is empty.
+2026-12-02 10:58:02 [INFO] [3406493] [3406504] [process_control.cpp:331] Level[11]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [time_logger.h:32] LogModeling::SplitLogGroups  start
+2026-12-02 10:58:02 [INFO] [3406493] [3406500] [acc_pmu_persistence.cpp:66] Start to process /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/acc_pmu.db.
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [time_logger.h:39] LogModeling::SplitLogGroups  end, cost time = 0 ms
+2026-12-02 10:58:02 [INFO] [3406493] [3406500] [acc_pmu_persistence.cpp:71] There is no acc pmu data don't need to persistence!
+2026-12-02 10:58:02 [INFO] [3406493] [3406496] [process_control.cpp:331] Level[12]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [log_modeling.cpp:168] HalLogData size:0
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [log_modeling.cpp:169] acsqS stream:0, total:0
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [log_modeling.cpp:170] acsqE stream:0, total:0
+2026-12-02 10:58:02 [INFO] [3406493] [3406498] [process_control.cpp:331] Level[13]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [log_modeling.cpp:171] fftsS stream:0, total:0
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [log_modeling.cpp:172] fftsE stream:0, total:0
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [time_logger.h:32] LogModeling::AddToDeviceTask  start
+2026-12-02 10:58:02 [INFO] [3406493] [3406500] [process_control.cpp:331] Level[14]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [log_modeling.cpp:251] ACSQ matched count:0
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [log_modeling.cpp:262] FFTS matched count:0
+2026-12-02 10:58:02 [INFO] [3406493] [3406499] [process_control.cpp:331] Level[15]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [time_logger.h:39] LogModeling::AddToDeviceTask  end, cost time = 0 ms
+2026-12-02 10:58:02 [INFO] [3406493] [3406502] [process_control.cpp:331] Level[16]Release Data Types: St6vectorIN8Analysis6Domain10HalLogDataESaIS2_EE 
+2026-12-02 10:58:02 [INFO] [3406493] [3406501] [db_runner.h:91] Start query data
+2026-12-02 10:58:02 [INFO] [3406493] [3406501] [db_runner.h:104] Query data success: SELECT stream_id, request_id, batch_id, task_id, context_ids, model_id, task_type, kernel_name, connection_id, device_id FROM HostTask WHERE device_id IN (0)
+2026-12-02 10:58:02 [WARN] [3406493] [3406501] [load_host_data.cpp:65] There is no /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/../host/sqlite/ge_info.db
+2026-12-02 10:58:02 [WARN] [3406493] [3406501] [load_host_data.cpp:65] There is no /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/../host/sqlite/hccl.db
+2026-12-02 10:58:02 [WARN] [3406493] [3406501] [load_host_data.cpp:65] There is no /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/../host/sqlite/hccl.db
+2026-12-02 10:58:02 [WARN] [3406493] [3406501] [load_host_data.cpp:65] There is no /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/../host/sqlite/ge_hash.db
+2026-12-02 10:58:02 [WARN] [3406493] [3406501] [load_host_data.cpp:65] There is no /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/../host/sqlite/ge_info.db
+2026-12-02 10:58:02 [WARN] [3406493] [3406501] [load_host_data.cpp:65] There is no /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/../host/sqlite/mc2_comm_info.db
+2026-12-02 10:58:02 [INFO] [3406493] [3406501] [process_control.cpp:331] Level[17]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406493] [3406503] [aicpu_persistence.cpp:748] Start to process aicpu data for device, path /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0.
+2026-12-02 10:58:02 [WARN] [3406493] [3406495] [ascend_task_association.cpp:223] There is no HostTask or DeviceTask, can't generate AscendTask!
+2026-12-02 10:58:02 [INFO] [3406493] [3406495] [process_control.cpp:331] Level[18]Release Data Types: St3mapIN8Analysis6Domain6TaskIdESt6vectorINS1_8HostTaskESaIS4_EESt4lessIS2_ESaISt4pairIKS2_S6_EEE 
+2026-12-02 10:58:02 [INFO] [3406493] [3406503] [process_control.cpp:331] Level[19]Release Data Types: N8Analysis6Domain16DeviceStreamInfoE St13unordered_mapISsSsSt4hashISsESt8equal_toISsESaISt4pairIKSsSsEEE St6vectorIN8Analysis6Domain12HalTrackDataESaIS2_EE St6vectorIN8Analysis6Domain9AicpuDataESaIS2_EE 
+2026-12-02 10:58:02 [INFO] [3406493] [3406493] [device_context.cpp:169] stat info: ===============================================================================
+deivce file in /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0
+chip id: 5, process levels:5
+-------------------------------------------------------------------------------
+level[0] generalResult:true, process num:4
+	process0[LpmInfoParser]:return: 0x0, mandatory:true
+		dependProcessNames: 
+		startTime:16741715454153 us, duration: 126 us
+	process1[FreqParser]:return: 0x0, mandatory:true
+		dependProcessNames: 
+		startTime:16741715454194 us, duration: 100 us
+	process2[DeviceTaskProcess]:return: 0x0, mandatory:true
+		dependProcessNames: 
+		startTime:16741715454315 us, duration: 5 us
+	process3[LoadStreamExpandSpec]:return: 0x0, mandatory:true
+		dependProcessNames: 
+		startTime:16741715454255 us, duration: 125 us
+-------------------------------------------------------------------------------
+level[1] generalResult:true, process num:6
+	process0[LpmInfoPersistence]:return: 0x0, mandatory:true
+		dependProcessNames: LpmInfoParser, 
+		startTime:16741715454359 us, duration: 25 us
+	process1[TsTrackParser]:return: 0x0, mandatory:true
+		dependProcessNames: LoadStreamExpandSpec, 
+		startTime:16741715454500 us, duration: 88 us
+	process2[FreqPersistence]:return: 0x0, mandatory:true
+		dependProcessNames: FreqParser, 
+		startTime:16741715454405 us, duration: 19 us
+	process3[AicpuParser]:return: 0x0, mandatory:true
+		dependProcessNames: LoadStreamExpandSpec, 
+		startTime:16741715454570 us, duration: 103 us
+	process4[FftsProfileParser]:return: 0x0, mandatory:true
+		dependProcessNames: LoadStreamExpandSpec, 
+		startTime:16741715454617 us, duration: 148 us
+	process5[StarsSocParser]:return: 0x0, mandatory:true
+		dependProcessNames: LoadStreamExpandSpec, 
+		startTime:16741715454673 us, duration: 134 us
+-------------------------------------------------------------------------------
+level[2] generalResult:true, process num:5
+	process0[StepTraceProcess]:return: 0x0, mandatory:false
+		dependProcessNames: TsTrackParser, 
+		startTime:16741715454722 us, duration: 70 us
+	process1[TsTrackPersistence]:return: 0x0, mandatory:true
+		dependProcessNames: TsTrackParser, 
+		startTime:16741715454714 us, duration: 86 us
+	process2[PmuModeling]:return: 0x0, mandatory:true
+		dependProcessNames: FftsProfileParser, TsTrackParser, 
+		startTime:16741715454940 us, duration: 15 us
+	process3[AccPmuPersistence]:return: 0x0, mandatory:true
+		dependProcessNames: StarsSocParser, 
+		startTime:16741715455017 us, duration: 27 us
+	process4[Domain::LogModeling]:return: 0x0, mandatory:true
+		dependProcessNames: StarsSocParser, TsTrackParser, 
+		startTime:16741715455008 us, duration: 158 us
+-------------------------------------------------------------------------------
+level[3] generalResult:true, process num:3
+	process0[StepTracePersistence]:return: 0x0, mandatory:true
+		dependProcessNames: StepTraceProcess, TsTrackParser, 
+		startTime:16741715454875 us, duration: 98 us
+	process1[TracePersistence]:return: 0x0, mandatory:true
+		dependProcessNames: StepTraceProcess, TsTrackParser, 
+		startTime:16741715454884 us, duration: 90 us
+	process2[LoadHostData]:return: 0x0, mandatory:false
+		dependProcessNames: Domain::LogModeling, 
+		startTime:16741715455203 us, duration: 720 us
+-------------------------------------------------------------------------------
+level[4] generalResult:false, process num:2
+	process0[AscendTaskAssociation]:return: 0x1, mandatory:true
+		dependProcessNames: LoadHostData, 
+		startTime:16741715455965 us, duration: 25 us
+	process1[AicpuPersistence]:return: 0x0, mandatory:true
+		dependProcessNames: AicpuParser, LoadHostData, TsTrackParser, 
+		startTime:16741715455963 us, duration: 90 us
+
+
+2026-12-02 10:58:02 [INFO] [3406493] [3406493] [time_logger.h:39] DeviceContextEntry  end, cost time = 4 ms

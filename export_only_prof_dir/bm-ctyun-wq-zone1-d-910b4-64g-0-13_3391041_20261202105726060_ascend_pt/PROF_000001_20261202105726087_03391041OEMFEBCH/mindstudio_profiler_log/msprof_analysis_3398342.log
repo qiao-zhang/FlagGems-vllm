@@ -1,0 +1,154 @@
+2026-12-02 10:57:27 [INFO] [3398342] [3398342] [export_manager.cpp:131] Start to load data!
+2026-12-02 10:57:27 [ERROR] [3398342] [3398342] [context.cpp:100] The number of end_info in /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host is invalid, file num is: 0.
+2026-12-02 10:57:27 [ERROR] [3398342] [3398342] [context.cpp:100] The number of end_info in /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0 is invalid, file num is: 0.
+2026-12-02 10:57:27 [INFO] [3398342] [3398342] [export_manager.cpp:234] The report parameter is not used.
+2026-12-02 10:57:27 [INFO] [3398342] [3398342] [export_manager.cpp:157] The exported msprof db already exists, skip DB export.
+2026-12-02 10:57:27 [INFO] [3398342] [3398343] [data_processor.cpp:37] NPU_MEM Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398344] [data_processor.cpp:37] HOST_TASK Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398347] [data_processor.cpp:37] PAGE_FAULT Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [data_processor.cpp:37] PMU Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [WARN] [3398342] [3398347] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/sqlite/ge_info.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [data_processor.cpp:37] TASK Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [WARN] [3398342] [3398343] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/npu_mem.db.
+2026-12-02 10:57:27 [WARN] [3398342] [3398347] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/soc_pmu.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398343] [data_processor.h:85] Save NPU_MEM data into dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398347] [data_processor.h:85] Save PAGE_FAULT data into dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398349] [data_processor.cpp:37] API Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [WARN] [3398342] [3398343] [data_processor.h:88] NPU_MEM no data to inject to dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398347] [data_processor.h:88] PAGE_FAULT no data to inject to dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/ascend_task.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [data_processor.h:85] Save TASK data into dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [data_processor.h:88] TASK no data to inject to dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [data_processor.cpp:37] FUSION_OP Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.cpp:37] STEP_TRACE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [WARN] [3398342] [3398351] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/sqlite/ge_model_info.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398352] [data_processor.cpp:37] NPU_MODULE_MEM Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [WARN] [3398342] [3398346] [metric_processor.cpp:117] Metric mode is not task_based, the metric summary will not processed.
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [data_processor.cpp:37] HASH_INIT Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398343] [process_control.cpp:331] Level[0]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398343] [data_processor.cpp:37] COMMUNICATION_STATISTIC Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [WARN] [3398342] [3398350] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/trace.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398347] [process_control.cpp:331] Level[1]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398345] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/sqlite/ge_logic_stream_info.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.h:73] There are 0 records before STEP_TRACE data filtering, filterTime is 1796180246092984000.
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [hash_init_processor.cpp:68] Init Hash data, dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398347] [data_processor.cpp:37] MODEL_NAME Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [process_control.cpp:331] Level[2]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398345] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/sqlite/ge_hash.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.h:78] There are 0 records after STEP_TRACE data filtering.
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [process_control.cpp:331] Level[3]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398347] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/sqlite/ge_model_info.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [process_control.cpp:331] Level[4]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [summary_assembler.h:42] Begin to Assemble PAGE_FAULT data
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [summary_assembler.h:42] Begin to Assemble NPU_MEM data
+2026-12-02 10:57:27 [WARN] [3398342] [3398346] [page_fault_assembler.cpp:40] No data to export page fault summary
+2026-12-02 10:57:27 [WARN] [3398342] [3398351] [npu_memory_assembler.cpp:40] No data to export npu memory summary
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [process_control.cpp:331] Level[5]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398346] [summary_assembler.h:51] No need to Export PAGE_FAULT data
+2026-12-02 10:57:27 [WARN] [3398342] [3398351] [summary_assembler.h:51] No need to Export NPU_MEM data
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [data_processor.cpp:37] COMMUNICATION Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [process_control.cpp:331] Level[6]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [data_processor.cpp:37] COMPUTE_TASK_INFO Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [process_control.cpp:331] Level[7]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398345] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/sqlite/ge_info.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398347] [process_control.cpp:331] Level[8]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [summary_assembler.h:42] Begin to Assemble FUSION_OP data
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [process_control.cpp:331] Level[9]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398351] [fusion_op_assembler.cpp:87] fusion op data not exist.
+2026-12-02 10:57:27 [WARN] [3398342] [3398351] [summary_assembler.h:51] No need to Export FUSION_OP data
+2026-12-02 10:57:27 [INFO] [3398342] [3398347] [data_processor.cpp:37] TASK_ASSOCIATION Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [process_control.cpp:331] Level[10]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [data_processor.cpp:37] AICPU Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [WARN] [3398342] [3398347] [task_association_processor.cpp:99] Task association source data not exist.
+2026-12-02 10:57:27 [INFO] [3398342] [3398347] [process_control.cpp:331] Level[11]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [data_processor.cpp:37] OP_STATISTIC Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH
+2026-12-02 10:57:27 [WARN] [3398342] [3398346] [op_statistic_processor.cpp:160] Op Statistic source data not exist.
+2026-12-02 10:57:27 [INFO] [3398342] [3398343] [process_control.cpp:331] Level[12]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [summary_assembler.h:42] Begin to Assemble COMMUNICATION_STATISTIC data
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [process_control.cpp:331] Level[13]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398347] [summary_assembler.h:42] Begin to Assemble OP_STATISTIC data
+2026-12-02 10:57:27 [INFO] [3398342] [3398344] [db_runner.h:91] Start query data
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/hccl_single_device.db.
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/hccl_single_device.db.
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/hccl_single_device.db.
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/hccl_single_device.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [data_processor.h:73] There are 0 records before COMMUNICATION_TASK_INFO data filtering, filterTime is 1796180246092984000.
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [data_processor.h:78] There are 0 records after COMMUNICATION_TASK_INFO data filtering.
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [data_processor.h:73] There are 0 records before COMMUNICATION_TASK_INFO data filtering, filterTime is 1796180246092984000.
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [data_processor.h:78] There are 0 records after COMMUNICATION_TASK_INFO data filtering.
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [data_processor.h:85] Save COMMUNICATION_TASK_INFO data into dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [data_processor.h:88] COMMUNICATION_TASK_INFO no data to inject to dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [data_processor.h:85] Save COMMUNICATION_OP data into dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [data_processor.h:88] COMMUNICATION_OP no data to inject to dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [process_control.cpp:331] Level[14]Release Data Types: St13unordered_mapISsSsSt4hashISsESt8equal_toISsESaISt4pairIKSsSsEEE 
+2026-12-02 10:57:27 [INFO] [3398342] [3398343] [summary_assembler.h:42] Begin to Assemble OP_SUMMARY data
+2026-12-02 10:57:27 [WARN] [3398342] [3398343] [op_summary_assembler.cpp:311] No data to export op summary
+2026-12-02 10:57:27 [WARN] [3398342] [3398343] [summary_assembler.h:51] No need to Export OP_SUMMARY data
+2026-12-02 10:57:27 [INFO] [3398342] [3398343] [process_control.cpp:331] Level[15]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398350] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/trace.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.h:73] There are 0 records before STEP_TRACE data filtering, filterTime is 1796180246092984000.
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.h:78] There are 0 records after STEP_TRACE data filtering.
+2026-12-02 10:57:27 [INFO] [3398342] [3398349] [data_processor.cpp:71] Check /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/sqlite/api_event.db and ApiData success.
+2026-12-02 10:57:27 [INFO] [3398342] [3398349] [db_runner.cpp:204] Start get ApiData headers
+2026-12-02 10:57:27 [WARN] [3398342] [3398351] [comm_statistic_assembler.cpp:70] Communication Statistic data not exist.
+2026-12-02 10:57:27 [WARN] [3398342] [3398352] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/npu_module_mem.db.
+2026-12-02 10:57:27 [WARN] [3398342] [3398351] [summary_assembler.h:51] No need to Export COMMUNICATION_STATISTIC data
+2026-12-02 10:57:27 [WARN] [3398342] [3398345] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/ai_cpu.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398352] [data_processor.h:85] Save NPU_MODULE_MEM data into dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398345] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/ai_cpu.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [process_control.cpp:331] Level[16]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398352] [data_processor.h:88] NPU_MODULE_MEM no data to inject to dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398345] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/data_preprocess.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398352] [process_control.cpp:331] Level[17]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398347] [op_statistic_assembler.cpp:65] Op Statistic data not exist.
+2026-12-02 10:57:27 [INFO] [3398342] [3398352] [summary_assembler.h:42] Begin to Assemble NPU_MODULE_MEM data
+2026-12-02 10:57:27 [WARN] [3398342] [3398347] [summary_assembler.h:51] No need to Export OP_STATISTIC data
+2026-12-02 10:57:27 [INFO] [3398342] [3398347] [process_control.cpp:331] Level[18]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398352] [npu_module_mem_assembler.cpp:51] No data to export npu module memory summary
+2026-12-02 10:57:27 [WARN] [3398342] [3398352] [summary_assembler.h:51] No need to Export NPU_MODULE_MEM data
+2026-12-02 10:57:27 [INFO] [3398342] [3398352] [process_control.cpp:331] Level[19]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398350] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/device_0/sqlite/trace.db.
+2026-12-02 10:57:27 [INFO] [3398342] [3398344] [db_runner.h:104] Query data success: SELECT stream_id, request_id, batch_id, task_id, context_ids, model_id, task_type, kernel_name, connection_id, device_id FROM HostTask
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.h:73] There are 0 records before STEP_TRACE data filtering, filterTime is 1796180246092984000.
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.h:78] There are 0 records after STEP_TRACE data filtering.
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.h:85] Save STEP_TRACE data into dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398350] [data_processor.h:88] STEP_TRACE no data to inject to dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.h:85] Save STEP_TRACE data into dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398350] [data_processor.h:88] STEP_TRACE no data to inject to dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [data_processor.h:85] Save STEP_TRACE data into dataInventory
+2026-12-02 02:57:27 [INFO] [3398342] [3398349] [db_runner.cpp:219] Get ApiData columns success
+2026-12-02 10:57:27 [WARN] [3398342] [3398350] [data_processor.h:88] STEP_TRACE no data to inject to dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398350] [process_control.cpp:331] Level[20]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398344] [data_processor.h:85] Save HOST_TASK data into dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398349] [db_runner.h:91] Start query data
+2026-12-02 10:57:27 [INFO] [3398342] [3398344] [process_control.cpp:331] Level[21]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [summary_assembler.h:42] Begin to Assemble STEP_TRACE data
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [summary_step_trace_assembler.cpp:76] trainTraceData not exists, can't export step trace data.
+2026-12-02 10:57:27 [WARN] [3398342] [3398348] [summary_assembler.h:51] No need to Export STEP_TRACE data
+2026-12-02 10:57:27 [INFO] [3398342] [3398343] [summary_assembler.h:42] Begin to Assemble TASK_TIME_SUMMARY data
+2026-12-02 10:57:27 [INFO] [3398342] [3398348] [process_control.cpp:331] Level[22]Release Data Types: 
+2026-12-02 10:57:27 [WARN] [3398342] [3398343] [task_time_assembler.cpp:45] AscendTask not exists, can't export task time data.
+2026-12-02 10:57:27 [WARN] [3398342] [3398343] [summary_assembler.h:51] No need to Export TASK_TIME_SUMMARY data
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [data_processor.h:85] Save AICPU data into dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398345] [data_processor.h:88] AICPU no data to inject to dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398343] [process_control.cpp:331] Level[23]Release Data Types: St6vectorIN8Analysis6Domain8HostTaskESaIS2_EE 
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [data_processor.h:85] Save AICPU data into dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398345] [data_processor.h:88] AICPU no data to inject to dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [data_processor.h:85] Save AICPU data into dataInventory
+2026-12-02 10:57:27 [WARN] [3398342] [3398345] [data_processor.h:88] AICPU no data to inject to dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398345] [process_control.cpp:331] Level[24]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [summary_assembler.h:42] Begin to Assemble AICPU data
+2026-12-02 10:57:27 [WARN] [3398342] [3398351] [aicpu_assembler.cpp:58] No data to export aicpu/dp/aicpu_mi summary
+2026-12-02 10:57:27 [WARN] [3398342] [3398351] [summary_assembler.h:51] No need to Export AICPU data
+2026-12-02 10:57:27 [INFO] [3398342] [3398351] [process_control.cpp:331] Level[25]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398349] [db_runner.h:104] Query data success: SELECT struct_type, id, level, thread_id, item_id, start, end, connection_id, key FROM ApiData
+2026-12-02 10:57:27 [INFO] [3398342] [3398349] [data_processor.h:73] There are 92 records before API data filtering, filterTime is 1796180246089211000.
+2026-12-02 10:57:27 [INFO] [3398342] [3398349] [data_processor.h:78] There are 92 records after API data filtering.
+2026-12-02 10:57:27 [INFO] [3398342] [3398349] [data_processor.h:85] Save API data into dataInventory
+2026-12-02 10:57:27 [INFO] [3398342] [3398349] [process_control.cpp:331] Level[26]Release Data Types: 
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [summary_assembler.h:42] Begin to Assemble API data
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [csv_writer.cpp:92] Start dump /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/mindstudio_profiler_output/api_statistic.csv, timestamp is 20261202105727.
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [file.cpp:475] The file not exists: /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/mindstudio_profiler_output/api_statistic_20261202105727.csv.
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [csv_writer.cpp:100] Generate /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/mindstudio_profiler_output/api_statistic.csv finished, timestamp is 20261202105727.
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [summary_assembler.h:46] Assemble and export API data success
+2026-12-02 10:57:27 [INFO] [3398342] [3398346] [process_control.cpp:331] Level[27]Release Data Types: St6vectorIN8Analysis6Domain7ApiDataESaIS2_EE 

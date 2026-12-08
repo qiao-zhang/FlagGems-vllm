@@ -5,7 +5,6 @@
 
 import hashlib
 import importlib.util
-import json
 import os
 import sys
 from importlib import import_module
@@ -326,14 +325,6 @@ def assert_upstream_selection(logits, visible, output, *, dtype, head_dim=128):
 def vllm_reference():
     """Load only the pinned upstream file; never silently relabel a baseline."""
     path = os.environ.get("QSA_VLLM_REFERENCE_FILE")
-    if os.environ.get("QSA_NATIVE_REFERENCE_PYTHON"):
-        if not path:
-            raise RuntimeError(
-                "Isolated native comparisons require the pinned source file"
-            )
-        from tests.qsa_native_reference import NativePrefillReference
-
-        return NativePrefillReference(path, REFERENCE_SHA256)
     try:
         if path:
             source_path = Path(path)
@@ -372,9 +363,6 @@ def assert_native_selection(logits, visible, actual, native, *, dtype, head_dim)
     Synthetic ties may choose different equivalent indices; compare their
     selected score multisets directly, including valid counts and -1 padding.
     """
-    from tests.qsa_native_reference import record_native_outputs
-
-    case = record_native_outputs(actual, native)
     for row, length in enumerate(visible.cpu().tolist()):
         count = min(length, actual.shape[1])
         a = actual[row][actual[row] >= 0].long()
@@ -390,8 +378,3 @@ def assert_native_selection(logits, visible, actual, native, *, dtype, head_dim)
             rtol=1e-3 if dtype == torch.float8_e4m3fn else 2e-4,
             atol=1e-3 if dtype == torch.float8_e4m3fn else 2e-3,
         )
-    if case is not None:
-        path = case / "alignment.json"
-        metadata = json.loads(path.read_text())
-        metadata["selected_value_check"] = "passed"
-        path.write_text(json.dumps(metadata, indent=2) + "\n")

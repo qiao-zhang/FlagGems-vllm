@@ -1,0 +1,15 @@
+2026-12-02 10:58:02 [INFO] [msprof_c_interface.py:52] - Device Data will be parsed by msprof_analysis.so!
+2026-12-02 10:58:02 [WARNING] [base_model.py:71] - Failed to connect database, please check database of step_trace. 
+2026-12-02 10:58:02 [WARNING] [base_model.py:71] - Failed to connect database, please check database of step_trace. 
+2026-12-02 10:58:02 [INFO] [profiling_scene.py:69] - Current scene of data is based on single_op
+2026-12-02 10:58:02 [WARNING] [msprof_export.py:580] - Unable to get freq data. Maybe the data is not collected, or the data may fail to be analyzed.
+2026-12-02 10:58:02 [WARNING] [pipeline_overlap_viewer.py:82] - Both task data and hccl data are missing, no need to calculate the overlap.
+2026-12-02 10:58:02 [WARNING] [msprof_export.py:580] - Unable to get msprof data. Maybe the data is not collected, or the data may fail to be analyzed.
+2026-12-02 10:58:02 [INFO] [msprof_c_interface.py:66] - Data will be export by msprof_analysis.so!
+2026-12-02 10:58:02 [WARNING] [base_model.py:71] - Failed to connect database, please check database of step_trace. 
+2026-12-02 10:58:02 [WARNING] [base_model.py:71] - Failed to connect database, please check database of step_trace. 
+2026-12-02 10:58:02 [INFO] [profiling_scene.py:69] - Current scene of data is based on single_op
+2026-12-02 10:58:02 [INFO] [msprof_c_interface.py:73] - Summary will be export by msprof_analysis.so!
+2026-12-02 10:58:02 [WARNING] [base_model.py:71] - Failed to connect database, please check database of step_trace. 
+2026-12-02 10:58:02 [WARNING] [base_model.py:71] - Failed to connect database, please check database of step_trace. 
+2026-12-02 10:58:02 [INFO] [profiling_scene.py:69] - Current scene of data is based on single_op

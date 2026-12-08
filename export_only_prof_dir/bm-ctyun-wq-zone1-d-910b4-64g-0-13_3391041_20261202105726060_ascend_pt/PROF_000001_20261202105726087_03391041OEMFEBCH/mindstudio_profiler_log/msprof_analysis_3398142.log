@@ -1,0 +1,455 @@
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [context.cpp:100] The number of end_info in /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/../host is invalid, file num is: 0.
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [context.cpp:100] The number of end_info in /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/../device_0 is invalid, file num is: 0.
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [kernel_parser_worker.cpp:53] Start run KernelParserWorker
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [kernel_parser_worker.cpp:62] Start parse hash data
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [kernel_parser_worker.cpp:79] Hash data load from path: /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/data
+2026-12-02 10:57:26 [WARN] [3398142] [3398142] [hash_data.cpp:34] No hash data found.
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [kernel_parser_worker.cpp:82] success get hash data
+2026-12-02 10:57:26 [WARN] [3398142] [3398142] [kernel_parser_worker.cpp:85] Empty hash data
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [kernel_parser_worker.cpp:64] Start parse type info data
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [kernel_parser_worker.cpp:101] Typeinfo data load from path: /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/data
+2026-12-02 10:57:26 [WARN] [3398142] [3398142] [type_data.cpp:39] No type data found.
+2026-12-02 10:57:26 [WARN] [3398142] [3398142] [kernel_parser_worker.cpp:106] Empty type info data
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [time_logger.h:32] HostTraceWorker start
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [time_logger.h:32] Group all events start
+2026-12-02 10:57:26 [INFO] [3398142] [3398143] [time_logger.h:32] Group Kernel start
+2026-12-02 10:57:26 [INFO] [3398142] [3398152] [time_logger.h:32] Group FusionOpInfo start
+2026-12-02 10:57:26 [INFO] [3398142] [3398144] [time_logger.h:32] Group NodeBasicInfo start
+2026-12-02 10:57:26 [INFO] [3398142] [3398145] [time_logger.h:32] Group NodeAttrInfo start
+2026-12-02 10:57:26 [INFO] [3398142] [3398152] [time_logger.h:39] Group FusionOpInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398144] [time_logger.h:39] Group NodeBasicInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398146] [time_logger.h:32] Group TensorInfo start
+2026-12-02 10:57:26 [INFO] [3398142] [3398145] [time_logger.h:39] Group NodeAttrInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 02:57:26 [INFO] [3398142] [3398146] [time_logger.h:39] Group TensorInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398149] [time_logger.h:32] Group ContextId start
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398148] [time_logger.h:32] Group HcclInfo start
+2026-12-02 10:57:26 [INFO] [3398142] [3398146] [time_logger.h:32] Group HcclOpInfo start
+2026-12-02 10:57:26 [INFO] [3398142] [3398149] [time_logger.h:39] Group ContextId end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398150] [time_logger.h:32] Group TaskTrack start
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398146] [time_logger.h:39] Group HcclOpInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398146] [time_logger.h:32] Group DpuTaskTrack start
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398145] [time_logger.h:32] Group CaptureStreamInfo start
+2026-12-02 10:57:26 [INFO] [3398142] [3398147] [time_logger.h:32] Group CcuAddInfo start
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398148] [time_logger.h:39] Group HcclInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398146] [time_logger.h:39] Group DpuTaskTrack end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398151] [time_logger.h:32] Group Mc2CommInfo start
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398149] [time_logger.h:32] Group GraphIdMap start
+2026-12-02 10:57:26 [INFO] [3398142] [3398147] [ccu_add_info_parser.cpp:104] Found 0 pending CCU add-info files
+2026-12-02 10:57:26 [INFO] [3398142] [3398148] [time_logger.h:32] Group StreamExpandSpec start
+2026-12-02 10:57:26 [INFO] [3398142] [3398152] [time_logger.h:32] Group MemcpyInfo start
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398145] [time_logger.h:39] Group CaptureStreamInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398147] [ccu_add_info_parser.cpp:104] Found 0 pending CCU add-info files
+2026-12-02 10:57:26 [INFO] [3398142] [3398149] [time_logger.h:39] Group GraphIdMap end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398147] [ccu_add_info_parser.cpp:104] Found 0 pending CCU add-info files
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398148] [time_logger.h:39] Group StreamExpandSpec end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398152] [time_logger.h:39] Group MemcpyInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398151] [time_logger.h:39] Group Mc2CommInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398147] [time_logger.h:39] Group CcuAddInfo end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398150] [time_logger.h:39] Group TaskTrack end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398143] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398143] [time_logger.h:39] Group Kernel end, cost time = 1 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398142] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [event_grouper.cpp:289] After group events, Kernel: 72, GraphId: 0, FusionOp: 0, NodeBasic: 0, NodeAttr: 0, Tensor: 0, ContextId: 0, HcclInfo: 0, TaskTrack: 0, HcclOpInfo: 0, thread: 3391041
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [event_grouper.cpp:289] After group events, Kernel: 0, GraphId: 0, FusionOp: 0, NodeBasic: 0, NodeAttr: 0, Tensor: 0, ContextId: 0, HcclInfo: 0, TaskTrack: 20, HcclOpInfo: 0, thread: 3397891
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [time_logger.h:39] Group all events end, cost time = 2 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398155] [time_logger.h:32] Dump dpu task track data start start
+2026-12-02 10:57:26 [INFO] [3398142] [3398162] [host_trace_worker.cpp:194] Start parse host system profile data
+2026-12-02 10:57:26 [INFO] [3398142] [3398154] [time_logger.h:32] Dump stream expand spec data start start
+2026-12-02 10:57:26 [INFO] [3398142] [3398162] [host_cpu_freq_parser.cpp:57] No host cpu freq files found under /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/PROF_000001_20261202105726087_03391041OEMFEBCH/host/data.
+2026-12-02 10:57:26 [INFO] [3398142] [3398160] [time_logger.h:32] Dump model name data start start
+2026-12-02 10:57:26 [WARN] [3398142] [3398160] [base_dumper.h:45] Input data is empty, pass dump
+2026-12-02 10:57:26 [INFO] [3398142] [3398160] [time_logger.h:39] Dump model name data start end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398156] [time_logger.h:32] Dump api data start start
+2026-12-02 10:57:26 [WARN] [3398142] [3398155] [base_dumper.h:45] Input data is empty, pass dump
+2026-12-02 10:57:26 [INFO] [3398142] [3398158] [time_logger.h:32] Dump CCU add-info data start start
+2026-12-02 10:57:26 [INFO] [3398142] [3398161] [time_logger.h:32] Multi thread build tree start
+2026-12-02 10:57:26 [INFO] [3398142] [3398155] [time_logger.h:39] Dump dpu task track data start end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398157] [time_logger.h:32] Dump flip tasks data start start
+2026-12-02 10:57:26 [WARN] [3398142] [3398154] [base_dumper.h:45] Input data is empty, pass dump
+2026-12-02 10:57:26 [INFO] [3398142] [3398158] [time_logger.h:39] Dump CCU add-info data start end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398154] [time_logger.h:39] Dump stream expand spec data start end, cost time = 0 ms
+2026-12-02 10:57:26 [WARN] [3398142] [3398157] [base_dumper.h:45] Input data is empty, pass dump
+2026-12-02 10:57:26 [INFO] [3398142] [3398157] [time_logger.h:39] Dump flip tasks data start end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398156] [db_runner.cpp:67] Start create ApiData, sql is CREATE TABLE IF NOT EXISTS ApiData (struct_type TEXT, id TEXT, level TEXT, thread_id INTEGER, item_id TEXT, start INTEGER, end INTEGER, connection_id INTEGER, key INTEGER);.
+2026-12-02 10:57:26 [INFO] [3398142] [3398172] [host_trace_worker.cpp:213] Start multi thread build tree, threadId = 3391041
+2026-12-02 10:57:26 [INFO] [3398142] [3398163] [host_trace_worker.cpp:213] Start multi thread build tree, threadId = 3397891
+2026-12-02 10:57:26 [INFO] [3398142] [3398172] [event_queue.cpp:72] EventQueue for thread 3391041 is empty
+2026-12-02 10:57:26 [INFO] [3398142] [3398172] [event_queue.cpp:72] EventQueue for thread 3391041 is empty
+2026-12-02 10:57:26 [INFO] [3398142] [3398156] [db_runner.cpp:80] create ApiData success
+2026-12-02 10:57:26 [WARN] [3398142] [3398175] [tree_builder.cpp:274] No Events, event type: 8, threadId = 3397891
+2026-12-02 10:57:26 [WARN] [3398142] [3398173] [tree_builder.cpp:274] No Events, event type: 2, threadId = 3397891
+2026-12-02 10:57:26 [WARN] [3398142] [3398176] [tree_builder.cpp:274] No Events, event type: 6, threadId = 3397891
+2026-12-02 10:57:26 [WARN] [3398142] [3398173] [tree_builder.cpp:274] No Events, event type: 3, threadId = 3397891
+2026-12-02 10:57:26 [WARN] [3398142] [3398176] [tree_builder.cpp:274] No Events, event type: 5, threadId = 3397891
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [WARN] [3398142] [3398173] [tree_builder.cpp:274] No Events, event type: 4, threadId = 3397891
+2026-12-02 10:57:26 [WARN] [3398142] [3398173] [tree_builder.cpp:274] No Events, event type: 6, threadId = 3397891
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [WARN] [3398142] [3398174] [tree_builder.cpp:274] No Events, event type: 2, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [WARN] [3398142] [3398174] [tree_builder.cpp:274] No Events, event type: 3, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [WARN] [3398142] [3398178] [tree_builder.cpp:274] No Events, event type: 6, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [WARN] [3398142] [3398177] [tree_builder.cpp:274] No Events, event type: 8, threadId = 3391041
+2026-12-02 10:57:26 [WARN] [3398142] [3398174] [tree_builder.cpp:274] No Events, event type: 4, threadId = 3391041
+2026-12-02 10:57:26 [WARN] [3398142] [3398173] [tree_builder.cpp:274] No Events, event type: 10, threadId = 3397891
+2026-12-02 10:57:26 [WARN] [3398142] [3398178] [tree_builder.cpp:274] No Events, event type: 5, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [WARN] [3398142] [3398174] [tree_builder.cpp:274] No Events, event type: 6, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [WARN] [3398142] [3398174] [tree_builder.cpp:274] No Events, event type: 10, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [INFO] [3398142] [3398163] [tree_builder.cpp:142] Build Tree End, ThreadId = 3397891
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398163] [host_trace_worker.cpp:224] Multi thread build tree done, threadId = 3397891
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398172] [tree_builder.cpp:361] TaskTrack Events have been processed, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398172] [tree_builder.cpp:142] Build Tree End, ThreadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398172] [host_trace_worker.cpp:224] Multi thread build tree done, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398161] [time_logger.h:39] Multi thread build tree end, cost time = 1 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398161] [time_logger.h:32] Multi thread analyze tree and dump data start
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398180] [host_trace_worker.cpp:243] Start analyze tree and dump data, threadId = 3397891
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398188] [host_trace_worker.cpp:243] Start analyze tree and dump data, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398188] [time_logger.h:32] Dump CANN data start
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 02:57:26 [INFO] [3398142] [3398190] [cann_trace_db_dumper.cpp:182] Empty hccl OPs
+2026-12-02 10:57:26 [INFO] [3398142] [3398189] [cann_trace_db_dumper.cpp:221] Empty host tasks
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [INFO] [3398142] [3398191] [cann_trace_db_dumper.cpp:260] Empty kernel tasks
+2026-12-02 10:57:26 [INFO] [3398142] [3398192] [cann_trace_db_dumper.cpp:592] Empty geFusionOps
+2026-12-02 10:57:26 [INFO] [3398142] [3398190] [cann_trace_db_dumper.cpp:534] Empty hccl tasks
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 10000
+2026-12-02 10:57:26 [INFO] [3398142] [3398188] [time_logger.h:39] Dump CANN data end, cost time = 0 ms
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [INFO] [3398142] [3398188] [host_trace_worker.cpp:252] Dump cann trace data done, threadId = 3391041
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398156] [type_data.cpp:48] Failed to found str for level: 20000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [INFO] [3398142] [3398156] [db_runner.h:71] Start insert data to ApiData
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398180] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [INFO] [3398142] [3398180] [time_logger.h:32] Dump CANN data start
+2026-12-02 10:57:26 [INFO] [3398142] [3398156] [db_runner.h:84] insert data to ApiData success
+2026-12-02 10:57:26 [INFO] [3398142] [3398156] [base_dumper.h:62] Dump ApiData data success
+2026-12-02 10:57:26 [INFO] [3398142] [3398194] [cann_trace_db_dumper.cpp:182] Empty hccl OPs
+2026-12-02 10:57:26 [INFO] [3398142] [3398193] [time_logger.h:32] Dump host tasks start
+2026-12-02 10:57:26 [INFO] [3398142] [3398195] [cann_trace_db_dumper.cpp:260] Empty kernel tasks
+2026-12-02 10:57:26 [INFO] [3398142] [3398156] [time_logger.h:39] Dump api data start end, cost time = 3 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398196] [cann_trace_db_dumper.cpp:592] Empty geFusionOps
+2026-12-02 10:57:26 [INFO] [3398142] [3398194] [cann_trace_db_dumper.cpp:534] Empty hccl tasks
+2026-12-02 10:57:26 [INFO] [3398142] [3398193] [db_runner.cpp:67] Start create HostTask, sql is CREATE TABLE IF NOT EXISTS HostTask (model_id INTEGER, request_id INTEGER, stream_id INTEGER, task_id INTEGER, context_ids TEXT, batch_id INTEGER, task_type TEXT, kernel_name TEXT, device_id INTEGER, timestamp NUMERIC, connection_id INTEGER, thread_id NUMERIC);.
+2026-12-02 10:57:26 [INFO] [3398142] [3398193] [db_runner.cpp:80] create HostTask success
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17175775052294910800
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 17612303754801814067
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15851174254615018342
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [type_data.cpp:48] Failed to found str for level: 5000
+2026-12-02 10:57:26 [ERROR] [3398142] [3398193] [hash_data.cpp:45] Failed to found str for hash: 15833337369640702360
+2026-12-02 10:57:26 [INFO] [3398142] [3398193] [db_runner.h:71] Start insert data to HostTask
+2026-12-02 10:57:26 [INFO] [3398142] [3398193] [db_runner.h:84] insert data to HostTask success
+2026-12-02 10:57:26 [INFO] [3398142] [3398193] [time_logger.h:39] Dump host tasks end, cost time = 1 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398180] [time_logger.h:39] Dump CANN data end, cost time = 1 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398180] [host_trace_worker.cpp:252] Dump cann trace data done, threadId = 3397891
+2026-12-02 10:57:26 [INFO] [3398142] [3398161] [time_logger.h:39] Multi thread analyze tree and dump data end, cost time = 3 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [time_logger.h:32] Dump memcpy info data start start
+2026-12-02 10:57:26 [WARN] [3398142] [3398142] [base_dumper.h:45] Input data is empty, pass dump
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [time_logger.h:39] Dump memcpy info data start end, cost time = 0 ms
+2026-12-02 10:57:26 [INFO] [3398142] [3398142] [time_logger.h:39] HostTraceWorker end, cost time = 8 ms

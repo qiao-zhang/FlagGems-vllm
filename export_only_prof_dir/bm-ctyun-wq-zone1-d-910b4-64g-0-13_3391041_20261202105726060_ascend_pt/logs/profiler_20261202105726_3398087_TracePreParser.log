@@ -1,0 +1,3 @@
+[2026-12-02-10:57:26.330] [INFO] [AscendProfiler_TracePreParser:97] Profiler logger initialized at: /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/logs/profiler_20261202105726_3398087_TracePreParser.log
+[2026-12-02-10:57:26.331] [INFO] [AscendProfiler_TracePreParser:36] TracePreParser start.
+[2026-12-02-10:57:26.331] [INFO] [AscendProfiler_TracePreParser:50] TracePreParser finish.

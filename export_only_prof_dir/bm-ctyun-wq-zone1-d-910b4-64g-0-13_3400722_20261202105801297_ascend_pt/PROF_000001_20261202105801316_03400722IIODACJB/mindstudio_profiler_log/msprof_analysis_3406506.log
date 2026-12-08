@@ -1,0 +1,620 @@
+2026-12-02 10:58:02 [INFO] [3406506] [3406506] [export_manager.cpp:131] Start to load data!
+2026-12-02 10:58:02 [ERROR] [3406506] [3406506] [context.cpp:100] The number of end_info in /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host is invalid, file num is: 0.
+2026-12-02 10:58:02 [ERROR] [3406506] [3406506] [context.cpp:100] The number of end_info in /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0 is invalid, file num is: 0.
+2026-12-02 10:58:02 [INFO] [3406506] [3406506] [export_manager.cpp:234] The report parameter is not used.
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.cpp:37] DEVICE_MSTX Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [data_processor.cpp:37] UNIFIED_PMU Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.cpp:37] CPU_USAGE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [host_usage_processor.cpp:32] Start process CPU_USAGE.
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [data_processor.cpp:37] LLC Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [data_processor.cpp:37] BLOCK_DETAIL Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.cpp:37] QOS Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [data_processor.cpp:37] LOW_POWER Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [data_processor.cpp:37] HCCS Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [unified_pmu_processor.cpp:341] SampleBasedProcess, dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.cpp:37] AICORE_FREQ Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.cpp:37] BIU_PERF Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/host_cpu_usage.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/ai_vector_core.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406514] [low_power_processor.cpp:35] This platformVersion: 5 does not support the processing of low power data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/aicore.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [unified_pmu_processor.cpp:383] There is no db to export, prof path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB.
+2026-12-02 10:58:02 [WARN] [3406506] [3406509] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/metric_summary.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [data_processor.h:85] Save BLOCK_DETAIL data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[0]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406509] [data_processor.h:88] BLOCK_DETAIL no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/qos.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.cpp:37] SIO Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:85] Save QOS data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406508] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/step_trace.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [process_control.cpp:331] Level[1]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:85] Save TASK data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.h:88] QOS no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406508] [data_processor.h:88] TASK no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406515] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/hccs.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [data_processor.h:85] Save HCCS data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [data_processor.cpp:37] NIC Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406515] [data_processor.h:88] HCCS no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [process_control.cpp:331] Level[2]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [data_processor.h:85] Save HCCS data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406515] [data_processor.h:88] HCCS no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406512] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/llc.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [data_processor.cpp:37] CPU_FREQ Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [data_processor.h:85] Save LLC data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [host_usage_processor.cpp:32] Start process CPU_FREQ.
+2026-12-02 10:58:02 [WARN] [3406506] [3406512] [data_processor.h:88] LLC no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[3]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [data_processor.h:85] Save LLC data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406512] [data_processor.h:88] LLC no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [data_processor.cpp:37] NETWORK_USAGE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [host_usage_processor.cpp:32] Start process NETWORK_USAGE.
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [process_control.cpp:331] Level[4]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.cpp:37] STEP_TRACE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [process_control.cpp:331] Level[5]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [data_processor.cpp:37] MEM_USAGE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [host_usage_processor.cpp:32] Start process MEM_USAGE.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[6]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.cpp:37] TASK Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [process_control.cpp:331] Level[7]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [data_processor.cpp:37] ROCE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/ascend_task.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:85] Save TASK data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406514] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/nic.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.h:88] TASK no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406509] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/host_cpu_freq.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[8]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/biu_perf.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406514] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/nic.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/host_network_usage.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.cpp:37] DDR Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [process_control.cpp:331] Level[9]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.h:85] Save NPU_MEM data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.h:88] NPU_MEM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [data_processor.cpp:37] SOC Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/sio.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/freq.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save SIO data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [aicore_freq_processor.cpp:108] Original data is empty. DBPath is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/freq.db
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] SIO no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406515] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/host_mem_usage.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [process_control.cpp:331] Level[10]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [aicore_freq_processor.cpp:136] AicoreFreqProcessor FormatData.
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [data_processor.cpp:37] ACC_PMU Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[11]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [data_processor.cpp:37] API Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[12]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406512] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/roce.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406512] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/roce.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.cpp:37] PCIE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [pcie_processor.cpp:51] PCIeProcessor Process, dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[13]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.cpp:37] ROCE_TIMELINE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [process_control.cpp:331] Level[14]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406508] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/trace.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [db_assembler.cpp:1682] Begin to save DB:HOST_INFO data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:73] There are 0 records before STEP_TRACE data filtering, filterTime is 1796180281320990000.
+2026-12-02 10:58:02 [WARN] [3406506] [3406509] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/soc_profiler.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [process_control.cpp:331] Level[15]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [data_processor.h:85] Save SOC data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:78] There are 0 records after STEP_TRACE data filtering.
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [data_processor.cpp:37] MEMCPY_INFO Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406509] [data_processor.h:88] SOC no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [aicore_freq_processor.cpp:145] freq original data is empty, it will use default freq.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.h:85] Save AICORE_FREQ data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406514] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/acc_pmu.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [data_processor.h:85] Save ACC_PMU data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [process_control.cpp:331] Level[16]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406514] [data_processor.h:88] ACC_PMU no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [data_processor.cpp:37] KFC_TASK Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[17]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.cpp:37] NETDEV_STATS Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [process_control.cpp:331] Level[18]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [data_processor.cpp:37] FUSION_TASK Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406508] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/trace.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:73] There are 0 records before STEP_TRACE data filtering, filterTime is 1796180281320990000.
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:78] There are 0 records after STEP_TRACE data filtering.
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [data_processor.cpp:71] Check /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/api_event.db and ApiData success.
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [db_runner.cpp:204] Start get ApiData headers
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/netdev_stats.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [db_assembler.h:59] DBAssembler Save HOST_INFO Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.h:85] Save NETDEV_STATS data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [data_processor.h:88] NETDEV_STATS no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [db_runner.cpp:67] Start create HOST_INFO, sql is CREATE TABLE IF NOT EXISTS HOST_INFO (hostUid TEXT, hostName TEXT);.
+2026-12-02 10:58:02 [WARN] [3406506] [3406514] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/fusion_task.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/ddr.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[19]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:85] Save DDR data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [data_processor.h:85] Save FUSION_TASK data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.h:88] DDR no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406514] [data_processor.h:88] FUSION_TASK no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.cpp:37] NPU_MEM Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406508] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/trace.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[20]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:73] There are 0 records before STEP_TRACE data filtering, filterTime is 1796180281320990000.
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:78] There are 0 records after STEP_TRACE data filtering.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.cpp:37] CCU_MISSION Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406512] [data_processor.cpp:67] Check MemcpyInfo not exists
+2026-12-02 10:58:02 [WARN] [3406506] [3406509] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/kfc_info.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/pcie.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406509] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/kfc_info.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save PCIE data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [process_control.cpp:331] Level[21]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [data_processor.h:85] Save KFC_TASK data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] PCIE no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:85] Save STEP_TRACE data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/ccu_add_info.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406509] [data_processor.h:88] KFC_TASK no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/ccu_add_info.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[22]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [db_assembler.cpp:1682] Begin to save DB:SESSION_TIME_INFO data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406508] [data_processor.h:88] STEP_TRACE no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.cpp:37] HOST_PLATFORM Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:85] Save STEP_TRACE data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/rocereceivesend_table.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406508] [data_processor.h:88] STEP_TRACE no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [sys_io_processor.cpp:238] No ROCE_TIMELINE data to save into dataInventory
+2026-12-02 02:58:02 [INFO] [3406506] [3406507] [db_runner.cpp:219] Get ApiData columns success
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [data_processor.h:85] Save STEP_TRACE data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [process_control.cpp:331] Level[23]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406508] [data_processor.h:88] STEP_TRACE no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HOST_PLATFORM data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HOST_PLATFORM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HOST_PLATFORM data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [data_processor.cpp:37] NPU_MODULE_MEM Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HOST_PLATFORM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HOST_PLATFORM data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [process_control.cpp:331] Level[24]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HOST_PLATFORM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HOST_PLATFORM data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HOST_PLATFORM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.cpp:1682] Begin to save DB:ENUM data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [db_runner.h:91] Start query data
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/npu_mem.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.cpp:408] EnumProcessor Process.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.h:85] Save NPU_MEM data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [process_control.cpp:331] Level[25]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [data_processor.h:88] NPU_MEM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HOST_PLATFORM data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save ENUM_OVERLAP_ANALYSIS_TYPE Data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HOST_PLATFORM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [db_assembler.cpp:1682] Begin to save DB:META_DATA data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HOST_PLATFORM data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create ENUM_OVERLAP_ANALYSIS_TYPE, sql is CREATE TABLE IF NOT EXISTS ENUM_OVERLAP_ANALYSIS_TYPE (id INTEGER PRIMARY KEY, name TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [db_assembler.h:59] DBAssembler Save META_DATA Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[26]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HOST_PLATFORM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [db_runner.cpp:67] Start create META_DATA, sql is CREATE TABLE IF NOT EXISTS META_DATA (name TEXT, value TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HOST_PLATFORM data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.cpp:37] DPU Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [db_assembler.h:59] DBAssembler Save SESSION_TIME_INFO Data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HOST_PLATFORM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[27]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [db_runner.cpp:67] Start create SESSION_TIME_INFO, sql is CREATE TABLE IF NOT EXISTS SESSION_TIME_INFO (startTimeNs INTEGER, endTimeNs INTEGER);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [dpu_processor.cpp:32] Start DPU Processor
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HOST_PLATFORM data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.cpp:37] OSRT_API Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HOST_PLATFORM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [host_usage_processor.cpp:32] Start process OSRT_API.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[28]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.cpp:37] HBM Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/ccu.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:73] There are 0 records before CCU_MISSION data filtering, filterTime is 1796180281320990000.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:78] There are 0 records after CCU_MISSION data filtering.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:85] Save CCU_MISSION data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.h:88] CCU_MISSION no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[29]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.cpp:37] MSTX Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/host_runtime_api.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[30]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.cpp:37] UB Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/hbm.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406512] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/npu_module_mem.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HBM data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [data_processor.h:85] Save NPU_MODULE_MEM data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HBM no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406512] [data_processor.h:88] NPU_MODULE_MEM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.h:85] Save HBM data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.h:88] HBM no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [process_control.cpp:331] Level[31]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_assembler.cpp:1682] Begin to save DB:NPU_INFO data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/dpu.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[32]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/dpu.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [dpu_processor.cpp:51] No dpu data found.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.cpp:37] DISK_USAGE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [host_usage_processor.cpp:32] Start process DISK_USAGE.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[33]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.cpp:37] CHIP_TRAINS Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/msproftx.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_assembler.h:59] DBAssembler Save NPU_INFO Data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/msproftx.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_runner.cpp:67] Start create NPU_INFO, sql is CREATE TABLE IF NOT EXISTS NPU_INFO (id INTEGER, name TEXT);.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [msproftx_host_processor.cpp:83] msprofTx in /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB is not exists, return
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/host_disk_usage.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[34]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.cpp:37] HASH_INIT Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[35]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/ge_logic_stream_info.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [db_runner.h:104] Query data success: SELECT struct_type, id, level, thread_id, item_id, start, end, connection_id, key FROM ApiData
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [data_processor.cpp:37] NIC_TIMELINE Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [hash_init_processor.cpp:68] Init Hash data, dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/ge_hash.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[36]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:CPU_USAGE data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:1074] Cpu usage data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[37]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:SAMPLE_PMU_TIMELINE data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:1024] UnifiedSampleTimelinePmu data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[38]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:SAMPLE_PMU_SUMMARY data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:1051] UnifiedSampleSummaryPmu data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[39]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/ub.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/chip_trans.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.h:85] Save UB data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:TASK_PMU_INFO data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [data_processor.h:88] UB no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/chip_trans.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:997] unifiedTaskPmuData data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.h:73] There are 0 records before PA_LINK_INFO data filtering, filterTime is 1796180281320990000.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[40]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.h:78] There are 0 records after PA_LINK_INFO data filtering.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.h:73] There are 0 records before ENUM_PCIE_INFO data filtering, filterTime is 1796180281320990000.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_assembler.cpp:1682] Begin to save DB:HCCS data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.h:78] There are 0 records after ENUM_PCIE_INFO data filtering.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[41]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [db_assembler.cpp:449] HCCS data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.h:85] Save PA_LINK_INFO data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:QOS data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.h:88] PA_LINK_INFO no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:1257] QOS data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.h:85] Save ENUM_PCIE_INFO data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[42]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.h:88] ENUM_PCIE_INFO no data to inject to dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_assembler.cpp:1682] Begin to save DB:LLC data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [db_assembler.cpp:528] LLC data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[43]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:TASK data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:875] AscendTaskData data and device tx data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[44]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:CPU_FREQ data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:1120] Host cpu freq data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[45]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_assembler.cpp:1682] Begin to save DB:NIC data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [db_assembler.cpp:951] SysIO NIC data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[46]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:NETWORK_USAGE data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:1190] Host network usage data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[47]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:SIO data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:1379] SIO data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[48]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_assembler.cpp:1682] Begin to save DB:MEM_USAGE data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [db_assembler.cpp:1147] Host mem usage data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[49]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:ROCE data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:951] SysIO ROCE data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[50]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:SOC data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:792] Soc data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[51]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/nicreceivesend_table.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [sys_io_processor.cpp:238] No NIC_TIMELINE data to save into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_assembler.cpp:1682] Begin to save DB:AICORE_FREQ data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_assembler.h:59] DBAssembler Save AICORE_FREQ Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[52]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_runner.cpp:67] Start create AICORE_FREQ, sql is CREATE TABLE IF NOT EXISTS AICORE_FREQ (deviceId INTEGER, timestampNs NUMERIC, freq INTEGER, dieId NUMERIC);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:ACC_PMU data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:319] Acc pmu data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[53]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:NETDEV_STATS data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [db_runner.cpp:80] create HOST_INFO success
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[54]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:479] NetDevStats data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_assembler.cpp:1682] Begin to save DB:DDR data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[55]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [db_assembler.cpp:370] DDR data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:PCIE data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:750] PCIe data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [db_runner.h:71] Start insert data to HOST_INFO
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[56]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_assembler.cpp:1682] Begin to save DB:MEMCPY_INFO data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [db_assembler.cpp:196] MemcpyInfo data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[57]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:NPU_MEM data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:649] NpuMem data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[58]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:HOST_PLATFORM data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[59]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_assembler.cpp:1682] Begin to save DB:CCU_MISSION data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [db_assembler.cpp:1437] CCU mission data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[60]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:OSRT_API data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:1211] OS runtime api data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[61]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:NPU_MODULE_MEM data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:722] NpuModuleMem data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[62]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_assembler.cpp:1682] Begin to save DB:HBM data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [db_assembler.cpp:424] HBM data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[63]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:DPU data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:1304] Can't get dpuData from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[64]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:MSTX data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:570] MsprofTx data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[65]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [timeline_manager.cpp:199] Start exporting timeline!
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[66]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:DISK_USAGE data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:1168] Host disk usage data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[67]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [file.cpp:475] The file not exists: /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/mindstudio_profiler_output/msprof_20261202105802.json.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[68]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.cpp:37] NPU_OP_MEM Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [data_processor.cpp:37] COMPUTE_TASK_INFO Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/task_memory.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/host/sqlite/ge_info.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[69]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.cpp:37] COMMUNICATION Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[70]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [file.cpp:475] The file not exists: /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/mindstudio_profiler_output/step_trace_20261202105802.json.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:UB data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:1411] UB data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[71]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [db_assembler.cpp:1682] Begin to save DB:NPU_OP_MEM data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [db_assembler.cpp:692] NpuOpMem data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[72]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [data_processor.h:73] There are 92 records before API data filtering, filterTime is 1796180281318033000.
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [data_processor.h:78] There are 92 records after API data filtering.
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [data_processor.h:85] Save API data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_assembler.cpp:1682] Begin to save DB:COMPUTE_TASK_INFO data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[73]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [db_assembler.cpp:814] ComputeTaskInfo data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[74]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/hccl_single_device.db.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [json_assembler.cpp:33] Begin to Assemble NPU MEM data
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [json_assembler.cpp:33] Begin to Assemble LLC data
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/hccl_single_device.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [llc_assembler.cpp:79] Can't get LLcData from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[75]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [npu_mem_assembler.cpp:74] Can't get npuMemData from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/hccl_single_device.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [json_assembler.cpp:48] No LLC data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.cpp:50] Can't find the db, the path is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB/device_0/sqlite/hccl_single_device.db.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [json_assembler.cpp:48] No NPU MEM data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:73] There are 0 records before COMMUNICATION_TASK_INFO data filtering, filterTime is 1796180281320990000.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[76]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble Step Trace data
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:78] There are 0 records after COMMUNICATION_TASK_INFO data filtering.
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [step_trace_assembler.cpp:269] Can't get step trace data from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[77]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [json_assembler.cpp:48] No Step Trace data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:73] There are 0 records before COMMUNICATION_TASK_INFO data filtering, filterTime is 1796180281320990000.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [json_assembler.cpp:33] Begin to Assemble SIO data
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:78] There are 0 records after COMMUNICATION_TASK_INFO data filtering.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [sio_assembler.cpp:80] Can't get sioData from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[78]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:85] Save COMMUNICATION_TASK_INFO data into dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [json_assembler.cpp:33] Begin to Assemble Acc PMU data
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [json_assembler.cpp:48] No SIO data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.h:88] COMMUNICATION_TASK_INFO no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [acc_pmu_assembler.cpp:100] Can't get accPmuData from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[79]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble NIC data
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [json_assembler.cpp:48] No Acc PMU data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [data_processor.h:85] Save COMMUNICATION_OP data into dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [sys_io_assembler.cpp:91] Can't get SysIOReceiveSendData from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[80]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [data_processor.h:88] COMMUNICATION_OP no data to inject to dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [json_assembler.cpp:48] No NIC data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [json_assembler.cpp:33] Begin to Assemble QoS data
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [qos_assembler.cpp:124] Can't get qosData from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[81]Release Data Types: St13unordered_mapISsSsSt4hashISsESt8equal_toISsESaISt4pairIKSsSsEEE 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [json_assembler.cpp:33] Begin to Assemble MsprofTx data
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [json_assembler.cpp:48] No QoS data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [msprof_tx_assembler.cpp:135] Can't get msprof_host_tx data from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [json_assembler.cpp:48] No MsprofTx data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[82]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [json_assembler.cpp:33] Begin to Assemble PCIe data
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[83]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [pcie_assembler.cpp:77] Begin to assemble PCIe data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [json_assembler.cpp:33] Begin to Assemble CPU Usage data
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [pcie_assembler.cpp:81] Can't get PCIe Data from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [host_usage_assembler.cpp:173] Begin to assemble CPU Usage data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [json_assembler.cpp:48] No PCIe data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[84]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble DDR data
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [ddr_assembler.cpp:64] Can't get ddrData from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [json_assembler.cpp:48] No DDR data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[85]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [json_assembler.cpp:33] Begin to Assemble Low Power data
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [low_power_assembler.cpp:55] Begin to assemble Low Power data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [json_assembler.cpp:33] Begin to Assemble Memory Usage data
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[86]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [host_usage_assembler.cpp:173] Begin to assemble Memory Usage data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble RoCE data
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [sys_io_assembler.cpp:105] Can't get SysIOReceiveSendData from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [json_assembler.cpp:48] No RoCE data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[87]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble CPU Freq data
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [host_usage_assembler.cpp:173] Begin to assemble CPU Freq data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [host_usage_assembler.cpp:132] Can't get host cpu data from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [json_assembler.cpp:48] No CPU Usage data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[88]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [json_assembler.cpp:33] Begin to Assemble Network Usage data
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [host_usage_assembler.cpp:112] Can't get host memory data from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [host_usage_assembler.cpp:173] Begin to assemble Network Usage data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [json_assembler.cpp:48] No Memory Usage data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [low_power_assembler.cpp:76] Assemble Low Power data success.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [json_assembler.cpp:42] Assemble Low Power data success, begin to export
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[89]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [host_usage_assembler.cpp:152] Can't get host cpu freq data from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [json_assembler.cpp:48] No CPU Freq data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[90]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [json_assembler.cpp:33] Begin to Assemble Stars Chip Trans data
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[91]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble HBM data
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [hbm_assembler.cpp:64] Can't get hbmData from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [json_assembler.cpp:48] No HBM data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [json_assembler.cpp:33] Begin to Assemble FUSION_TASK data
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[92]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [fusion_task_assembler.cpp:82] Can't get fusion task data from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [json_assembler.cpp:48] No FUSION_TASK data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [host_usage_assembler.cpp:72] Can't get host network data from dataInventory.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[93]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [json_assembler.cpp:48] No Network Usage data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [json_assembler.cpp:33] Begin to Assemble Disk Usage data
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble CCU_MISSION data
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [host_usage_assembler.cpp:173] Begin to assemble Disk Usage data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[94]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_runner.cpp:80] create AICORE_FREQ success
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [ccu_assembler.cpp:104] Can't get ccu mission data from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [json_assembler.cpp:33] Begin to Assemble Ub data
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [json_assembler.cpp:48] No CCU_MISSION data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [ub_assembler.cpp:51] Can't get ub data from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [json_assembler.cpp:48] No Ub data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_runner.h:71] Start insert data to AICORE_FREQ
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[95]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [chip_trans_assembler.cpp:108] Can't get paLinkInfoData from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [json_assembler.cpp:48] No Stars Chip Trans data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[96]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[97]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble Block Detail data
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [block_detail_assembler.cpp:58] Can't get blockDetailData from dataInventory.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [json_assembler.cpp:33] Begin to Assemble Biu Perf data
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [json_assembler.cpp:48] No Block Detail data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [biu_perf_assembler.cpp:83] Can't get biuPerf data from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [json_assembler.cpp:33] Begin to Assemble MsprofTx data
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [host_usage_assembler.cpp:92] Can't get host disk data from dataInventory.
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [device_tx_assembler.cpp:85] Can't get device_tx data from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [json_assembler.cpp:48] No Disk Usage data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [json_assembler.cpp:48] No MsprofTx data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [json_assembler.cpp:48] No Biu Perf data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[98]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble Stars Soc Info data
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[99]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [stars_soc_assembler.cpp:63] Can't get socBandwidthData from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [json_assembler.cpp:48] No Stars Soc Info data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [json_assembler.cpp:33] Begin to Assemble OS Runtime API data
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[100]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [host_usage_assembler.cpp:173] Begin to assemble OS Runtime API data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [json_assembler.cpp:33] Begin to Assemble DPU data
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[101]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [dpu_assembler.cpp:151] Start DPU Assembler
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [dpu_assembler.cpp:155] Can't get dpuData from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[102]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406510] [json_assembler.cpp:48] No DPU data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:33] Begin to Assemble Api data
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [json_assembler.cpp:33] Begin to Assemble HCCS data
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[103]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [hccs_assembler.cpp:64] Can't get hccsData from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [json_assembler.cpp:48] No HCCS data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_assembler.cpp:1682] Begin to save DB:API data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_runner.h:84] insert data to AICORE_FREQ success
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[104]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [json_assembler.cpp:33] Begin to Assemble Task Scheduler data
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [ascend_hardware_assembler.cpp:339] Can't get task data from dataInventory
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [json_assembler.cpp:48] No Task Scheduler data, don't export deliverable!
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[105]Release Data Types: St6vectorIN8Analysis6Domain12LowPowerDataESaIS2_EE 
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[106]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [host_usage_assembler.cpp:41] Can't get host runtime api data from dataInventory.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [data_processor.cpp:37] OVERLAP_ANALYSIS Run. Dir is /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3400722_20261202105801297_ascend_pt/PROF_000001_20261202105801316_03400722IIODACJB
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [db_assembler.cpp:1682] Begin to save DB:COMMUNICATION data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [json_assembler.cpp:48] No OS Runtime API data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [overlap_analysis_processor.cpp:60] No any task data found
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:239] Communication op data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[107]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [db_assembler.cpp:290] Communication task data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[108]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[109]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [json_assembler.cpp:33] Begin to Assemble Communication data
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [hccl_assembler.cpp:170] Can't get hccl task data and hccl op data from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [json_assembler.cpp:33] Begin to Assemble Overlap Analysis data
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [db_assembler.cpp:1682] Begin to save DB:OVERLAP_ANALYSIS data.
+2026-12-02 10:58:02 [WARN] [3406506] [3406516] [json_assembler.cpp:48] No Communication data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [overlap_analysis_assembler.cpp:108] No overlap analysis data found.
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[110]Release Data Types: 
+2026-12-02 10:58:02 [WARN] [3406506] [3406513] [json_assembler.cpp:48] No Overlap Analysis data, don't export deliverable!
+2026-12-02 10:58:02 [WARN] [3406506] [3406511] [db_assembler.cpp:1233] Overlap analysis data not exist.
+2026-12-02 10:58:02 [INFO] [3406506] [3406513] [process_control.cpp:331] Level[111]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_assembler.h:59] DBAssembler Save CANN_API Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406511] [process_control.cpp:331] Level[112]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_runner.cpp:67] Start create CANN_API, sql is CREATE TABLE IF NOT EXISTS CANN_API (startNs INTEGER, endNs INTEGER, type INTEGER, globalTid INTEGER, connectionId INTEGER PRIMARY KEY, name INTEGER);.
+2026-12-02 10:58:02 [WARN] [3406506] [3406507] [cann_assembler.cpp:106] Can't get task data from dataInventory
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [json_assembler.cpp:42] Assemble Api data success, begin to export
+2026-12-02 10:58:02 [INFO] [3406506] [3406507] [process_control.cpp:331] Level[113]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406516] [process_control.cpp:331] Level[114]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_runner.cpp:80] create CANN_API success
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_runner.h:71] Start insert data to CANN_API
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [db_runner.h:84] insert data to CANN_API success
+2026-12-02 10:58:02 [INFO] [3406506] [3406510] [process_control.cpp:331] Level[115]Release Data Types: St6vectorIN8Analysis6Domain7ApiDataESaIS2_EE 
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [db_runner.h:84] insert data to HOST_INFO success
+2026-12-02 10:58:02 [INFO] [3406506] [3406515] [process_control.cpp:331] Level[116]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create ENUM_OVERLAP_ANALYSIS_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to ENUM_OVERLAP_ANALYSIS_TYPE
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to ENUM_OVERLAP_ANALYSIS_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save ENUM_HCCL_RDMA_TYPE Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create ENUM_HCCL_RDMA_TYPE, sql is CREATE TABLE IF NOT EXISTS ENUM_HCCL_RDMA_TYPE (id INTEGER PRIMARY KEY, name TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create ENUM_HCCL_RDMA_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to ENUM_HCCL_RDMA_TYPE
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to ENUM_HCCL_RDMA_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save ENUM_MSTX_EVENT_TYPE Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create ENUM_MSTX_EVENT_TYPE, sql is CREATE TABLE IF NOT EXISTS ENUM_MSTX_EVENT_TYPE (id INTEGER PRIMARY KEY, name TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_runner.cpp:80] create NPU_INFO success
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_runner.h:71] Start insert data to NPU_INFO
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_runner.h:84] insert data to NPU_INFO success
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_assembler.h:59] DBAssembler Save RANK_DEVICE_MAP Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_runner.cpp:67] Start create RANK_DEVICE_MAP, sql is CREATE TABLE IF NOT EXISTS RANK_DEVICE_MAP (rankId INTEGER, deviceId INTEGER);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_runner.cpp:80] create RANK_DEVICE_MAP success
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_runner.h:71] Start insert data to RANK_DEVICE_MAP
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [db_runner.h:84] insert data to RANK_DEVICE_MAP success
+2026-12-02 10:58:02 [INFO] [3406506] [3406512] [process_control.cpp:331] Level[117]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [db_runner.cpp:80] create META_DATA success
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [db_runner.h:71] Start insert data to META_DATA
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [db_runner.h:84] insert data to META_DATA success
+2026-12-02 10:58:02 [INFO] [3406506] [3406508] [process_control.cpp:331] Level[118]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [db_runner.cpp:80] create SESSION_TIME_INFO success
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [db_runner.h:71] Start insert data to SESSION_TIME_INFO
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [db_runner.h:84] insert data to SESSION_TIME_INFO success
+2026-12-02 10:58:02 [INFO] [3406506] [3406514] [process_control.cpp:331] Level[119]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create ENUM_MSTX_EVENT_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to ENUM_MSTX_EVENT_TYPE
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to ENUM_MSTX_EVENT_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save ENUM_HCCL_TRANSPORT_TYPE Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create ENUM_HCCL_TRANSPORT_TYPE, sql is CREATE TABLE IF NOT EXISTS ENUM_HCCL_TRANSPORT_TYPE (id INTEGER PRIMARY KEY, name TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create ENUM_HCCL_TRANSPORT_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to ENUM_HCCL_TRANSPORT_TYPE
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to ENUM_HCCL_TRANSPORT_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save ENUM_HCCL_LINK_TYPE Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create ENUM_HCCL_LINK_TYPE, sql is CREATE TABLE IF NOT EXISTS ENUM_HCCL_LINK_TYPE (id INTEGER PRIMARY KEY, name TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create ENUM_HCCL_LINK_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to ENUM_HCCL_LINK_TYPE
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to ENUM_HCCL_LINK_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save ENUM_MEMCPY_OPERATION Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create ENUM_MEMCPY_OPERATION, sql is CREATE TABLE IF NOT EXISTS ENUM_MEMCPY_OPERATION (id INTEGER PRIMARY KEY, name TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create ENUM_MEMCPY_OPERATION success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to ENUM_MEMCPY_OPERATION
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to ENUM_MEMCPY_OPERATION success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save ENUM_HCCL_DATA_TYPE Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create ENUM_HCCL_DATA_TYPE, sql is CREATE TABLE IF NOT EXISTS ENUM_HCCL_DATA_TYPE (id INTEGER PRIMARY KEY, name TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create ENUM_HCCL_DATA_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to ENUM_HCCL_DATA_TYPE
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to ENUM_HCCL_DATA_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save ENUM_MODULE Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create ENUM_MODULE, sql is CREATE TABLE IF NOT EXISTS ENUM_MODULE (id INTEGER PRIMARY KEY, name TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create ENUM_MODULE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to ENUM_MODULE
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to ENUM_MODULE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save ENUM_API_TYPE Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create ENUM_API_TYPE, sql is CREATE TABLE IF NOT EXISTS ENUM_API_TYPE (id INTEGER PRIMARY KEY, name TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create ENUM_API_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to ENUM_API_TYPE
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to ENUM_API_TYPE success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [process_control.cpp:331] Level[120]Release Data Types: 
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_assembler.h:59] DBAssembler Save STRING_IDS Data.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:67] Start create STRING_IDS, sql is CREATE TABLE IF NOT EXISTS STRING_IDS (id INTEGER PRIMARY KEY, value TEXT);.
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.cpp:80] create STRING_IDS success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:71] Start insert data to STRING_IDS
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [db_runner.h:84] insert data to STRING_IDS success
+2026-12-02 10:58:02 [INFO] [3406506] [3406509] [process_control.cpp:331] Level[121]Release Data Types: 

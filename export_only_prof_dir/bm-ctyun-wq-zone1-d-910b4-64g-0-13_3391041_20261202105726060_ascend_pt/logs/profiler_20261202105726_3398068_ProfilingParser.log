@@ -1,0 +1,19 @@
+[2026-12-02-10:57:26.198] [INFO] [AscendProfiler_ProfilingParser:97] Profiler logger initialized at: /workspace/FlagGems-vllm/export_only_prof_dir/bm-ctyun-wq-zone1-d-910b4-64g-0-13_3391041_20261202105726060_ascend_pt/logs/profiler_20261202105726_3398068_ProfilingParser.log
+[2026-12-02-10:57:26.261] [INFO] [AscendProfiler_ProfilingParser:100] TorchOpParser start.
+[2026-12-02-10:57:26.262] [INFO] [AscendProfiler_ProfilingParser:82] TaskQueueParser start.
+[2026-12-02-10:57:26.280] [INFO] [AscendProfiler_ProfilingParser:208] CANNTimelineParser start.
+[2026-12-02-10:57:26.282] [INFO] [AscendProfiler_ProfilingParser:106] TorchOpParser finish.
+[2026-12-02-10:57:26.282] [INFO] [AscendProfiler_ProfilingParser:88] TaskQueueParser finish.
+[2026-12-02-10:57:26.284] [INFO] [AscendProfiler_ProfilingParser:62] TreeBuildParser start.
+[2026-12-02-10:57:26.302] [INFO] [AscendProfiler_ProfilingParser:70] TreeBuildParser finish.
+[2026-12-02-10:57:27.783] [INFO] [AscendProfiler_ProfilingParser:218] CANNTimelineParser finish.
+[2026-12-02-10:57:28.872] [INFO] [AscendProfiler_ProfilingParser:473] ============================================================
+[2026-12-02-10:57:28.872] [INFO] [AscendProfiler_ProfilingParser:474] Task execution completed
+[2026-12-02-10:57:28.872] [INFO] [AscendProfiler_ProfilingParser:475] ============================================================
+[2026-12-02-10:57:28.872] [INFO] [AscendProfiler_ProfilingParser:478] torch_op                  | PTHREAD         | Succeed    | 0.022s | deps: None
+[2026-12-02-10:57:28.872] [INFO] [AscendProfiler_ProfilingParser:478] task_queue                | PTHREAD         | Succeed    | 0.022s | deps: None
+[2026-12-02-10:57:28.872] [INFO] [AscendProfiler_ProfilingParser:478] trace_prepare             | SUB_PROCESS     | Succeed    | 0.047s | deps: torch_op, task_queue
+[2026-12-02-10:57:28.872] [INFO] [AscendProfiler_ProfilingParser:478] build_tree                | PTHREAD         | Succeed    | 0.020s | deps: torch_op, task_queue
+[2026-12-02-10:57:28.872] [INFO] [AscendProfiler_ProfilingParser:478] export                    | SUB_PROCESS     | Succeed    | 2.096s | deps: None
+[2026-12-02-10:57:28.872] [INFO] [AscendProfiler_ProfilingParser:478] timeline                  | PTHREAD|NON_BLOCKING | Succeed    | 1.507s | deps: None
+[2026-12-02-10:57:28.873] [INFO] [AscendProfiler_ProfilingParser:478] trace                     | SUB_PROCESS     | Succeed    | 0.057s | deps: build_tree, trace_prepare, timeline, task_queue, torch_op
