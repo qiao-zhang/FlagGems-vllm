@@ -24,6 +24,7 @@ docs/qsa_guide/
 │   └── prefill.md
 ├── skill/                    ← 可复用的技能包（与 ~/.config/opencode 下的同名 skill 一致）
 │   └── ascend-qsa-block-selection/{SKILL.md, references/*}
+├── talk/                     ← 45 分钟分享：PPT 生成说明 + 口播稿（逐页对应）
 └── assets/                   ← 复现脚本（PATCH_V4 runner、dot+TLE 复现、fixpipe 探测）
 ```
 
@@ -35,6 +36,7 @@ docs/qsa_guide/
 | 优化记录 `optimizations/` | 13 | 1,892 | 看每一刀改动前后的代码、实测、边界 |
 | 代码导读 `walkthrough/` | 3 | 1,480 | 跟着一次调用把两个算子从头读到尾 |
 | 技能包 `skill/` | 8 | 1,021 | 下次做同类算子时直接复用的 playbook 与坑表 |
+| 分享 `talk/` | 2 | 约 300 | 45 分钟分享：交给 agent 生成 PPT + 配套口播稿 |
 
 ---
 
@@ -174,3 +176,4 @@ git checkout <commit> -- docs/qsa_guide
 | 报错 `Unknown PIPE!` / vector core 异常 | `09`、`skill/.../tooling.md`、`pitfalls.md` |
 | 怎么复现一次 A/B？ | `10.4`、`walkthrough` 各篇末尾 |
 | 下次做同类算子怎么开始？ | `skill/ascend-qsa-block-selection/SKILL.md` |
+| 要做一次 45 分钟分享 | `talk/ppt_brief.md` + `talk/script.md` |
