@@ -126,7 +126,7 @@ optimizations/*（每篇的"实测"与"边界"） → 10.1 公式 → 10.4 命�
 | PR 分支 | `pr/qsa-decode`、`pr/qsa-prefill`，均以 `248d413` 为根，纯代码 |
 | decode 正确性 | 142 passed / 13 skipped |
 | prefill 正确性 | 46 passed / 140 skipped |
-| decode 性能（14 形状） | bf16 **1.037** / int8 **1.010**（对 CANN） |
+| decode 性能（14 形状） | bf16 **1.008** / int8 **0.999**（对 CANN；fp32 grouped workspace） |
 | prefill 性能（18 case） | bf16 **1.305**（工作分支 1.360）/ int8 **1.449** |
 | 已知差异 | prefill 分支不含 decode 模块，dql=1 宽 bf16 走回退（0.83–0.89） |
 
