@@ -65,6 +65,11 @@ from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK, _get_logi
 from flaggems_vllm.runtime import torch_device_fn
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    SEGSORT_MAX_VOCAB,
+    SEGSORT_SEG,
+    _run_segsort_route,
+)
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _TLE_IMPORT_OK,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
@@ -104,6 +109,13 @@ _SCORE_NUM_STAGES = 1
 # +20%).  Rows below the core count keep the cores//rows split so a tiny batch
 # still fills the device.
 _SCORE_PAGE_LANES = 2
+# int8 prefers a single page lane once the batch is four cube-core widths
+# wide.  Interleaved A/B (full op, 910B4, three rounds, unroll 8 / stages 1):
+# rows=512 -2.1~-3.5%, 320 -3.5%, 256 -1.7~-4.1%; 128 is a coin flip
+# (+2.6%/-2.8% across rounds) and 64/32/53 want two lanes, so the threshold
+# sits at 256.  bf16 keeps two lanes (-3.5% at 512 otherwise).
+_SCORE_PAGE_LANES_INT8 = 1
+_SCORE_INT8_ONE_LANE_ROWS = 256
 # Largest head count the score kernel serves (the dot's M must cover it).
 _SCORE_MAX_HEADS = 16
 # Dot M used when the device has not been verified to accept M < 16.
@@ -217,6 +229,30 @@ _TLE_TOPK_MAX_SEGS = 7
 # this constant is QSA's own dispatch policy.
 _TLE_TOPK_MAX_ROWS = 64
 
+# For wider batches the shared pipeline would route to its ~11-launch
+# threshold pipeline, so QSA used persistent_topk (4 launches: trivial +
+# seg_sort + merge_level + merge_final).  Calling the shared seg-sort route
+# directly is cheaper: 3 launches (pad + sort + merge) and the same hardware
+# sort, measured at columns=16896 rows=128 186->130 us, rows=512 574->457 us.
+# The route is private to top_k_per_row_prefill, so every guard it relies on
+# is re-checked here and any failure falls back to persistent_topk.
+_QSA_SEGSORT_BYTES = 96 * 1024 * 1024  # props scratch: rows*slots*2k*4
+_QSA_SEGSORT_DIRECT = True
+
+
+def _qsa_segsort_direct(columns: int, rows: int, k: int) -> bool:
+    """Whether the shared seg-sort route can serve this batch exactly."""
+    if not _QSA_SEGSORT_DIRECT or k != 512 or columns > SEGSORT_MAX_VOCAB:
+        return False
+    seg_len = SEGSORT_SEG if columns <= 8 * SEGSORT_SEG else 2 * SEGSORT_SEG
+    segs = triton.cdiv(columns, seg_len)
+    if segs > 7:
+        # Exactly 8 segments measures inexact (the second merge level holds
+        # four ways and drops the fifth); stay on persistent_topk.
+        return False
+    slots = segs + (1 if segs > 4 else 0)
+    return rows * slots * 2 * k * 4 <= _QSA_SEGSORT_BYTES
+
 
 def _tle_topk_safe(columns: int) -> bool:
     """Whether the shared seg-sort geometry is exact for this width.
@@ -273,6 +309,34 @@ def _select_topk(
                 "[flaggems_vllm] Ascend TLE top_k_per_row_decode failed for "
                 f"columns={columns} ({type(exc).__name__}); that vocab size "
                 "falls back to persistent_topk",
+                stacklevel=2,
+            )
+    if (
+        _TLE_TOPK_ENABLED
+        and decode_query_len == 1
+        and columns not in _TLE_TOPK_BAD_VOCAB
+        and _tle_topk_safe(columns)
+        and _qsa_segsort_direct(columns, rows, block_topk)
+    ):
+        global _QSA_SEGSORT_DIRECT
+        try:
+            _run_segsort_route(
+                logits,
+                _get_row_starts(logits.device, rows),
+                visible_blocks,
+                block_indices,
+                rows,
+                logits.stride(0),
+                block_topk,
+                columns,
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - fall back, never break the op
+            _QSA_SEGSORT_DIRECT = False
+            warnings.warn(
+                "[flaggems_vllm] Ascend QSA seg-sort route failed for "
+                f"columns={columns} ({type(exc).__name__}); switching to "
+                "persistent_topk for the rest of the process",
                 stacklevel=2,
             )
     # persistent_topk asserts k in (512, 1024, 2048); see the module docstring.
@@ -656,9 +720,13 @@ def qsa_select_paged_decode(
         # page is touched about once (16384 pages -4%).  Keep the fast form for
         # the small pools this operator sees in production and fall back for
         # very large caches.
+        #
+        # int8 uses the same form: its masked path is slower (14-shape kernel
+        # mean 0.829 -> 0.854 SpeedUp after enabling it, rows=512 1.570 ->
+        # 1.467 ms, 53 rows 211 -> 185 us), and at 16384 pages both forms
+        # measure even, so the shared pool gate below is right for both dtypes.
         interior_unmasked = (
-            not is_int8
-            and k_cache.is_contiguous()
+            k_cache.is_contiguous()
             and tiles_per_page == 1
             and k_cache.shape[0] <= _INTERIOR_UNMASKED_MAX_PAGES
         )
@@ -672,7 +740,10 @@ def qsa_select_paged_decode(
         # _SCORE_PAGE_LANES lanes (measured optimum for bf16 and int8 alike);
         # below that, keep splitting by cores//rows so a small batch still
         # fills the device.
-        grid1 = _SCORE_PAGE_LANES if rows >= cores else max(1, cores // grid0)
+        lanes = _SCORE_PAGE_LANES
+        if is_int8 and rows >= _SCORE_INT8_ONE_LANE_ROWS:
+            lanes = _SCORE_PAGE_LANES_INT8
+        grid1 = lanes if rows >= cores else max(1, cores // grid0)
         grid = (grid0, grid1)
         _qsa_mqa_paged_score_page_kernel[grid](
             q,
