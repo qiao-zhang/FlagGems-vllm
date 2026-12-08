@@ -75,7 +75,7 @@ import triton
 import triton.language as tl
 import triton.language.extra.cann.libdevice as libdevice
 
-from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK, _get_logits
+from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK
 from flaggems_vllm.runtime import torch_device_fn
 
 import triton.backends.ascend.compiler as _ascend_compiler
@@ -296,6 +296,14 @@ def _scratch_rows(rows: int) -> int:
     return max(_SCRATCH_ROW_GRAN, triton.cdiv(rows, _SCRATCH_ROW_GRAN) * _SCRATCH_ROW_GRAN)
 
 
+def _stream_key():
+    """Current device stream, so scratch is never shared across streams."""
+    try:
+        return torch.npu.current_stream()
+    except (AttributeError, RuntimeError):
+        return None
+
+
 def _scratch_stats() -> dict:
     with _SCRATCH_LOCK:
         return {
@@ -312,13 +320,17 @@ def _scratch_reset() -> None:
         _SCRATCH_BYTES = 0
 
 
-def _scratch_take(key, nbytes, factory, protect=()):
+def _scratch_take(key, nbytes, factory, protect=(), stream=None):
     """LRU scratch buffer, bounded by ``_SCRATCH_BUDGET_BYTES``.
 
-    ``protect`` holds keys acquired earlier in the same call so eviction never
-    frees a buffer a pending launch still needs.
+    Entries are keyed by stream (first tuple element), and only entries of the
+    *same* stream are evicted: reusing a freed block on another stream could
+    overlap a kernel still reading it.  ``protect`` holds keys acquired earlier
+    in the same call.  When retention would exceed the budget and nothing can
+    be evicted, the buffer is returned uncached so the budget still holds.
     """
     global _SCRATCH_BYTES
+    stream = _stream_key() if stream is None else stream
     with _SCRATCH_LOCK:
         item = _SCRATCH.get(key)
         if item is not None:
@@ -327,9 +339,11 @@ def _scratch_take(key, nbytes, factory, protect=()):
         if nbytes > _SCRATCH_BUDGET_BYTES:
             return factory()
         while _SCRATCH_BYTES + nbytes > _SCRATCH_BUDGET_BYTES:
-            victim = next((k for k in _SCRATCH if k not in protect), None)
+            victim = next(
+                (k for k in _SCRATCH if k[0] == stream and k not in protect), None
+            )
             if victim is None:
-                break
+                return factory()  # do not grow past the budget
             _, size = _SCRATCH.pop(victim)
             _SCRATCH_BYTES -= size
         buf = factory()
@@ -356,8 +370,18 @@ def _grouped_geometry(
     return gp, _GROUPED_SEG, group_cols, groups, groups + 2
 
 
-def _grouped_ws_key(device, rows, pad_heads, seg, slots):
-    return ("grouped_ws", device, _scratch_rows(rows), pad_heads, seg, slots, _GROUPED_WS_DTYPE)
+def _grouped_ws_key(device, rows, pad_heads, seg, slots, stream=None):
+    stream = _stream_key() if stream is None else stream
+    return (
+        stream,
+        "grouped_ws",
+        device,
+        _scratch_rows(rows),
+        pad_heads,
+        seg,
+        slots,
+        _GROUPED_WS_DTYPE,
+    )
 
 
 def _get_grouped_ws(device, rows, pad_heads, seg, slots, protect=()):
@@ -366,7 +390,8 @@ def _get_grouped_ws(device, rows, pad_heads, seg, slots, protect=()):
     # the "products ready" event per group.
     bucket = _scratch_rows(rows)
     dtype = _GROUPED_WS_DTYPE
-    key = _grouped_ws_key(device, rows, pad_heads, seg, slots)
+    stream = _stream_key()
+    key = _grouped_ws_key(device, rows, pad_heads, seg, slots, stream)
     nbytes = bucket * slots * pad_heads * seg * dtype.itemsize
 
     def _make():
@@ -374,35 +399,59 @@ def _get_grouped_ws(device, rows, pad_heads, seg, slots, protect=()):
             (bucket * slots * pad_heads * seg,), dtype=dtype, device=device
         )
 
-    return _scratch_take(key, nbytes, _make, protect)
+    return _scratch_take(key, nbytes, _make, protect, stream)
 
 
-def _grouped_props_key(device, rows, slots, topk):
-    return ("grouped_props", device, _scratch_rows(rows), slots, topk)
+def _grouped_props_key(device, rows, slots, topk, stream=None):
+    stream = _stream_key() if stream is None else stream
+    return (stream, "grouped_props", device, _scratch_rows(rows), slots, topk)
 
 
 def _get_grouped_props(device, rows, slots, topk, protect=()):
     bucket = _scratch_rows(rows)
-    key = _grouped_props_key(device, rows, slots, topk)
+    stream = _stream_key()
+    key = _grouped_props_key(device, rows, slots, topk, stream)
     nbytes = bucket * slots * 2 * topk * 4
 
     def _make():
         return torch.empty((bucket, slots, 2 * topk), dtype=torch.float32, device=device)
 
-    return _scratch_take(key, nbytes, _make, protect)
+    return _scratch_take(key, nbytes, _make, protect, stream)
 
 
-def _grouped_got_key(device, rows):
-    return ("grouped_got", device, _scratch_rows(rows))
+def _grouped_got_key(device, rows, stream=None):
+    stream = _stream_key() if stream is None else stream
+    return (stream, "grouped_got", device, _scratch_rows(rows))
 
 
 def _get_grouped_got(device, rows, protect=()):
     bucket = _scratch_rows(rows)
+    stream = _stream_key()
 
     def _make():
         return torch.empty((bucket, 2), dtype=torch.int32, device=device)
 
-    return _scratch_take(_grouped_got_key(device, rows), bucket * 2 * 4, _make, protect)
+    return _scratch_take(
+        _grouped_got_key(device, rows, stream), bucket * 2 * 4, _make, protect, stream
+    )
+
+
+def _get_logits(rows, columns, device, slack=0):
+    """Ascend-local fp32 logits scratch, keyed per stream.
+
+    The generic module's cache is device-wide; a per-stream key keeps two
+    streams from writing the same buffer.
+    """
+    bucket = _scratch_rows(rows)
+    size = bucket * columns + slack
+    stream = _stream_key()
+    key = (stream, "logits", device, bucket, columns, slack)
+
+    def _make():
+        return torch.empty(size, dtype=torch.float32, device=device)
+
+    flat = _scratch_take(key, size * 4, _make, stream=stream)
+    return flat[: rows * columns].view(rows, columns)
 
 
 # Largest head count the score kernel serves (the dot's M must cover it).
@@ -410,8 +459,9 @@ _SCORE_MAX_HEADS = 16
 _FILL_BLOCK = 1024
 
 
-def _row_starts_key(device, rows: int):
-    return ("row_starts", device, _scratch_rows(rows))
+def _row_starts_key(device, rows: int, stream=None):
+    stream = _stream_key() if stream is None else stream
+    return (stream, "row_starts", device, _scratch_rows(rows))
 
 
 def _get_row_starts(device, rows: int, protect=()) -> torch.Tensor:
@@ -421,11 +471,14 @@ def _get_row_starts(device, rows: int, protect=()) -> torch.Tensor:
     path does not need its ranges kernel when the row starts are all zero.
     """
     bucket = _scratch_rows(rows)
+    stream = _stream_key()
 
     def _make():
         return torch.zeros((bucket,), dtype=torch.int32, device=device)
 
-    return _scratch_take(_row_starts_key(device, rows), bucket * 4, _make, protect)
+    return _scratch_take(
+        _row_starts_key(device, rows, stream), bucket * 4, _make, protect, stream
+    )
 
 
 @lru_cache(maxsize=None)
@@ -482,11 +535,14 @@ _TOPK_WS_BYTES_PER_ROW = 20480
 def _get_topk_workspace(device, rows: int, protect=()) -> torch.Tensor:
     bucket = _scratch_rows(rows)
     size = max(1024 * 1024, bucket * _TOPK_WS_BYTES_PER_ROW)
+    stream = _stream_key()
 
     def _make():
         return torch.empty((size,), dtype=torch.uint8, device=device)
 
-    return _scratch_take(("topk_ws", device, bucket), size, _make, protect)
+    return _scratch_take(
+        (stream, "topk_ws", device, bucket), size, _make, protect, stream
+    )
 
 
 # TLE topk (top_k_per_row_decode) is preferred when the flagtree build
