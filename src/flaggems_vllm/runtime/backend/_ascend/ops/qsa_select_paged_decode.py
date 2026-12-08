@@ -78,10 +78,7 @@ from flaggems_vllm.runtime import torch_device_fn
 import triton.backends.ascend.compiler as _ascend_compiler
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
-    SEGSORT_MAX_VOCAB,
     SEGSORT_SEG,
-)
-from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _TLE_IMPORT_OK,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
@@ -111,10 +108,11 @@ _SCORE_MAX_BLOCK_N = 256
 # the load comment in the score kernel for the measured crossover.
 _INTERIOR_UNMASKED_MAX_PAGES = 8192
 _SCORE_NUM_WARPS = 4
-# Page-loop unrolling: 4 lets the compiler interleave the next page's DMA with
-# the current dot.  A/B on 910B (rows/columns, do_bench_npu): 32/16896 1.07x,
-# 128 1.17x, 512 1.22x; unroll 8 regresses at 512, 16 fails to compile.
-# Two program waves (40) are NOT adopted here: rows=1 regresses 0.84x.
+# bf16 page-loop unrolling: 4 lets the compiler interleave the next page's DMA
+# with the current dot (A/B on the old 256-wide tile: 1.07x/1.17x/1.22x at
+# 32/128/512 rows).  With num_stages=1, unroll 8 costs +25% at 512 rows and 16
+# costs +20%, so bf16 stays at 4.  Two program waves are NOT adopted:
+# rows=1 regressed 0.84x.  (int8 has its own value below.)
 _SCORE_UNROLL = 4
 # int8 wants a deeper page loop: its tile is half the bytes and its epilogue is
 # heavier, so more pages in flight pay off.  Re-tuned after the dot M dropped to
@@ -133,11 +131,11 @@ _SCORE_UNROLL_INT8_SMALL = 8
 # Explicit pipeline depth: the compiler default is 2, but after the M change
 # num_stages=1 is faster at every row count measured (1/8/32/53/64/128/512).
 _SCORE_NUM_STAGES = 1
-# Page lanes per row once the batch fills the cube cores.  Also re-tuned after
-# the M change: 2 lanes is the optimum for both dtypes now (bf16 rows=128/512
-# -4.7%/-1.8% vs 4 lanes; int8 -6.6%/-3.9% vs its old single lane; 8 lanes is
-# +20%).  Rows below the core count keep the cores//rows split so a tiny batch
-# still fills the device.
+# Page lanes per row once the batch fills the cube cores.  Re-tuned after the
+# M change: bf16 is best at 2 (rows=128/512 -4.7%/-1.8% vs 4 lanes; 8 lanes is
+# +20%).  int8 starts at 2 as well but drops to _SCORE_PAGE_LANES_INT8 for
+# rows >= _SCORE_INT8_ONE_LANE_ROWS (below).  Rows under the core count keep
+# the cores//rows split (capped) so a tiny batch still fills the device.
 _SCORE_PAGE_LANES = 2
 # int8 prefers a single page lane once the batch is four cube-core widths
 # wide.  Interleaved A/B (full op, 910B4, three rounds, unroll 8 / stages 1):
@@ -322,8 +320,6 @@ def _get_grouped_got(device, rows):
 
 # Largest head count the score kernel serves (the dot's M must cover it).
 _SCORE_MAX_HEADS = 16
-# Dot M used when the device has not been verified to accept M < 16.
-_SCORE_FALLBACK_M = 16
 _FILL_BLOCK = 1024
 
 _TOPK_WS_CACHE: dict = {}
@@ -379,13 +375,14 @@ def _score_pad_heads(device_index, heads: int) -> int:
     (-12.0%), bf16 1198.5 -> 1157.3 us (-3.4%).  Other SKUs keep M=16 until
     M<16 is verified there.
     """
-    pad = max(4, triton.next_power_of_2(heads))
-    if pad >= _SCORE_FALLBACK_M:
-        return _SCORE_FALLBACK_M
+    wide = max(16, triton.next_power_of_2(heads))  # legacy / non-910B
+    narrow = max(4, triton.next_power_of_2(heads))  # only smaller for heads<=8
+    if narrow >= wide:
+        return wide
     index = device_index
     if index is None:
         index = torch_device_fn.current_device()
-    return pad if _is_910b(index) else _SCORE_FALLBACK_M
+    return narrow if _is_910b(index) else wide
 
 
 # persistent_topk's radix route batches rows by workspace capacity
@@ -642,11 +639,12 @@ def _qsa_mqa_paged_score_page_kernel(
 
     Row-level parallelism is ``grid[0] = min(rows, cores)``; when the batch
     is smaller than the cube core count the page loop is additionally split
-    across ``grid[1] = cores // grid[0]`` programs, so a 1-row decode still
-    uses the whole device.  Wide bf16 batches add four page lanes per row
-    (``grid[1] = 4``): the rows' ``visible`` counts differ by up to 2x, and
-    splitting every row's page stream keeps the cube/DMA pipes busy instead
-    of ending on the unluckiest row.
+    across ``grid[1] = min(_SCORE_SMALL_GRID_CAP, cores // grid[0])`` programs,
+    so a 1-row decode still uses the whole device.  At or above the core count
+    each row's page stream is split into ``grid[1]`` lanes (2 for bf16 and for
+    small int8 batches, 1 for int8 once rows >= 256, 3 for mid bf16): the rows'
+    ``visible`` counts differ by up to 2x, and splitting the page stream keeps
+    the cube/DMA pipes busy instead of ending on the unluckiest row.
 
     The indexer heads are zero-padded to PAD_HEADS = max(4, next_pow2(heads))
     on 910B (see ``_score_pad_heads``; the cube pads M internally, so a wider
@@ -1155,61 +1153,68 @@ def _run_grouped_score_select(
     got = _get_grouped_got(device, rows)
     row_starts = _get_row_starts(device, rows)
     gsplit = _grouped_gsplit(rows, cores) if manual else 1
-    grid = (min(rows, cores), gsplit)
-    launch = lambda: _qsa_grouped_score_select_kernel[grid](
-        q,
-        k_cache,
-        page_table,
-        visible_blocks,
-        workspace,
-        props,
-        q.stride(0),
-        q.stride(1),
-        k_cache.stride(0),
-        k_cache.stride(1),
-        page_table.stride(0),
-        columns,
-        rows,
-        k_cache.shape[0],
-        decode_query_len,
-        block_topk,
-        float(q.shape[2] ** 0.5),
-        PAGE_SIZE=k_cache.shape[1],
-        NUM_HEADS=q.shape[1],
-        HEAD_DIM=q.shape[2],
-        PAD_HEADS=pad_heads,
-        BLOCK_N=block_n,
-        BLOCK_D=triton.next_power_of_2(q.shape[2]),
-        UNROLL=_SCORE_UNROLL,
-        INTERIOR_UNMASKED=interior_unmasked,
-        GP=gp,
-        SEG=seg,
-        GROUP_COLS=group_cols,
-        GROUPS=groups,
-        SLOTS=slots,
-        TOPK=block_topk,
-        TMP_SZ=seg * 4,
-        SORT_IMPL=_SORT_IMPL_BASE,
-        MANUAL_SYNC=manual,
-        WS_SLOTS=groups if manual else 1,
-        GSPLIT=gsplit,
-        num_warps=_SCORE_NUM_WARPS,
-        num_stages=_GROUPED_NUM_STAGES,
-        multibuffer=_GROUPED_MULTIBUFFER,
-        disable_auto_inject_block_sync=manual,
-        **_GROUPED_COMPILE_OPTS,
-    )
-    if manual:
+
+    def _launch(ws, manual_sync, lanes, ws_slots):
+        # One place for the launch kwargs: the manual-sync retry below rebuilds
+        # only (workspace, sync mode, lanes), so the two forms cannot drift.
+        _qsa_grouped_score_select_kernel[(min(rows, cores), lanes)](
+            q,
+            k_cache,
+            page_table,
+            visible_blocks,
+            ws,
+            props,
+            q.stride(0),
+            q.stride(1),
+            k_cache.stride(0),
+            k_cache.stride(1),
+            page_table.stride(0),
+            columns,
+            rows,
+            k_cache.shape[0],
+            decode_query_len,
+            block_topk,
+            float(q.shape[2] ** 0.5),
+            PAGE_SIZE=k_cache.shape[1],
+            NUM_HEADS=q.shape[1],
+            HEAD_DIM=q.shape[2],
+            PAD_HEADS=pad_heads,
+            BLOCK_N=block_n,
+            BLOCK_D=triton.next_power_of_2(q.shape[2]),
+            UNROLL=_GROUPED_UNROLL,
+            INTERIOR_UNMASKED=interior_unmasked,
+            GP=gp,
+            SEG=seg,
+            GROUP_COLS=group_cols,
+            GROUPS=groups,
+            SLOTS=slots,
+            TOPK=block_topk,
+            TMP_SZ=seg * 4,
+            SORT_IMPL=_SORT_IMPL_BASE,
+            MANUAL_SYNC=manual_sync,
+            WS_SLOTS=ws_slots,
+            GSPLIT=lanes,
+            num_warps=_SCORE_NUM_WARPS,
+            num_stages=_GROUPED_NUM_STAGES,
+            multibuffer=_GROUPED_MULTIBUFFER,
+            disable_auto_inject_block_sync=manual_sync,
+            **_GROUPED_COMPILE_OPTS,
+        )
+
+    if not manual:
+        _launch(workspace, False, 1, 1)
+    else:
         # sort_1d_pack + sync_block + tl.dot only compiles with the bytecode
         # v4 workaround; scope it to this launch's compilation and fall back
         # to the auto-sync form (which compiles unpatched) on any failure.
         saved = _ascend_compiler.linalg_to_bc_by_triton_mlir_opt
         _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = _linalg_to_bc_v4
         try:
-            launch()
+            _launch(workspace, True, gsplit, groups)
         except Exception as exc:  # noqa: BLE001 - never break the op
             # Restore the compiler hook before retrying, so the fallback
-            # compiles through the stock path.
+            # compiles through the stock path.  The auto-sync form reuses one
+            # workspace slot per row and must run one CTA per row (lanes=1).
             _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
             global _GROUPED_MANUAL_OK
             _GROUPED_MANUAL_OK = False
@@ -1219,51 +1224,10 @@ def _run_grouped_score_select(
                 "the auto-sync grouped path for the rest of the process",
                 stacklevel=2,
             )
-            workspace = _get_grouped_ws(device, rows, pad_heads, seg, 1)
-            _qsa_grouped_score_select_kernel[grid](
-                q,
-                k_cache,
-                page_table,
-                visible_blocks,
-                workspace,
-                props,
-                q.stride(0),
-                q.stride(1),
-                k_cache.stride(0),
-                k_cache.stride(1),
-                page_table.stride(0),
-                columns,
-                rows,
-                k_cache.shape[0],
-                decode_query_len,
-                block_topk,
-                float(q.shape[2] ** 0.5),
-                PAGE_SIZE=k_cache.shape[1],
-                NUM_HEADS=q.shape[1],
-                HEAD_DIM=q.shape[2],
-                PAD_HEADS=pad_heads,
-                BLOCK_N=block_n,
-                BLOCK_D=triton.next_power_of_2(q.shape[2]),
-                UNROLL=_SCORE_UNROLL,
-                INTERIOR_UNMASKED=interior_unmasked,
-                GP=gp,
-                SEG=seg,
-                GROUP_COLS=group_cols,
-                GROUPS=groups,
-                SLOTS=slots,
-                TOPK=block_topk,
-                TMP_SZ=seg * 4,
-                SORT_IMPL=_SORT_IMPL_BASE,
-                MANUAL_SYNC=False,
-                WS_SLOTS=1,
-                GSPLIT=1,
-                num_warps=_SCORE_NUM_WARPS,
-                num_stages=1,
-            )
+            _launch(_get_grouped_ws(device, rows, pad_heads, seg, 1), False, 1, 1)
         finally:
             _ascend_compiler.linalg_to_bc_by_triton_mlir_opt = saved
-    else:
-        launch()
+
     # Merge grid: 200 CTAs measured -15% at rows=512 (one CTA per row is 26
     # waves); 48..127 rows want 32 CTAs (two waves over the 20 cores, 1.5-4
     # rows each), and tiny batches keep one CTA per row.
@@ -1497,22 +1461,26 @@ def qsa_select_paged_decode(
         # and can overrun the page, and a strided cache has no "next page"
         # adjacency.  Everything else keeps the masked load (still correct).
         #
-        # It also reads 64 rows past the page (25% more bytes than the masked
-        # form).  Measured on 910B at page 192 (rows=512): the single-descriptor
-        # DMA wins while the pool is re-read from cache (2712 pages +7%, 4096
-        # +6%, 6144 +2%, 8192 even) and the 192-row masked load wins once a
-        # page is touched about once (16384 pages -4%).  Keep the fast form for
-        # the small pools this operator sees in production and fall back for
-        # very large caches.
-        #
-        # int8 uses the same form: its masked path is slower (14-shape kernel
-        # mean 0.829 -> 0.854 SpeedUp after enabling it, rows=512 1.570 ->
-        # 1.467 ms, 53 rows 211 -> 185 us), and at 16384 pages both forms
-        # measure even, so the shared pool gate below is right for both dtypes.
+        # Cost of the unmasked form depends on whether the tile is exactly one
+        # page:
+        #   * BLOCK_N == page_size (the normal 192-column case): the tile reads
+        #     exactly PAGE_SIZE rows, i.e. no extra bytes at all.  int8 measures
+        #     -5.0..-7.1% at every pool size (2712/8192/16384/32768), so it takes
+        #     the unmasked form unconditionally; bf16 is +/-0.5% (neutral) and
+        #     keeps the historical pool cap to avoid churn.
+        #   * BLOCK_N > page_size (unaligned or narrow pages): the tile reads
+        #     rows past the page (PAGE_SPAN > 1).  That only pays while the cache
+        #     is re-read (2712 pages +7%, 4096 +6%, 6144 +2%, 8192 even, 16384
+        #     -4% with the old 256-wide tile), so large pools keep the masked
+        #     form.
+        one_page_tile = block_n == page_size
         interior_unmasked = (
             k_cache.is_contiguous()
             and tiles_per_page == 1
-            and k_cache.shape[0] <= _INTERIOR_UNMASKED_MAX_PAGES
+            and (
+                k_cache.shape[0] <= _INTERIOR_UNMASKED_MAX_PAGES
+                or (is_int8 and one_page_tile)
+            )
         )
         index = q.device.index
         if index is None:
