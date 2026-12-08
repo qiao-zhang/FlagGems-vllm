@@ -6,6 +6,7 @@
 > 这两件事决定了它的所有优化。
 >
 > 前置：`01`、`02`、`06` 三章。第一次读可以先只看第 2–6 节的执行流，第二遍再算账。
+> 形状/步长/内存地图的通用部分见 [`shapes_and_layouts.md`](shapes_and_layouts.md)。
 
 ---
 
@@ -248,6 +249,43 @@ grid = (grid0, max(1, programs // grid0))
 
 ## 7. 执行逻辑 E：per-row kernel（dql 小、或不满足打包条件）
 
+### 7.0 先看形状：两种 kernel 的 M/N 不是一回事
+
+| | per-row kernel | 打包 kernel |
+| --- | --- | --- |
+| dot 的 M | `PAD_HEADS = 4`（head 数） | `GROUP_ROWS = 16`（行数） |
+| dot 的 K | `head_dim = 128` | 同 |
+| dot 的 N | `BLOCK_N = 192`（页宽） | 同 |
+| 每页的输出 | `[4, 192]` → 求和成 `[192]` | 4 个 `[16, 192]` → 逐元素相加仍 `[16, 192]` |
+| 写回 | 1 行 × 192 列（768 B） | 16 行 × 192 列（12 KiB） |
+| K 读一次服务几行 | 1 | 16 |
+
+两种 kernel 的**列坐标完全相同**（`c = page*192 + t`），差别只在"M 是谁"：
+per-row 的 M 是 head，打包的 M 是行。这就是为什么打包能让 K 复用 16 次——
+它把"16 个独立的 `[4,128]`"换成了"1 个 `[16,128]` × 4 个头"。
+
+坐标和地址（更一般的推导见 [`shapes_and_layouts.md`](shapes_and_layouts.md)）：
+
+```
+打包 kernel 的 q 地址：q + global_row*512 + h*128 + d
+其中 global_row = request 的起点 + 组内行号
+K 地址：              k_cache + physical*24576 + t*128 + d
+输出地址：            Out + global_row*width + c
+```
+
+注意 `Out` 的宽度是**这个 chunk 的 width**，行号是 chunk 内的局部行号；
+`offset` 只影响 per-row kernel（`row = local_row + OFFSET`），打包 kernel 只在
+`offset == 0` 的第一个 chunk 使用。
+
+"两个 padding"别搞混：
+
+- **M 方向的 16 行**：一条请求的行数不是 16 的倍数时，尾部走 per-row body；
+- **N 方向的 192 列**：`BLOCK_N` 盖住一页，页宽以外没有死列（256 tile 时代才有）。
+
+等价性见 `shapes_and_layouts.md` 的 7.7：dot 在 M 方向独立，逐行结果不变，
+打包只改变"K 读几次"和"一次 store 多少行"。
+
+
 结构和 decode 的 score kernel 几乎一样，但有三处 prefill 特征：
 
 ### 7.1 行 → 请求：owners 或 identity
@@ -312,7 +350,7 @@ tl.store(Out + row * SO0 + columns * SO1, score, mask=live)
 每页每组的 MAC = 4 heads × 16 rows × 128 × 192 = 1,572,864
 每页每组的 FLOP = 3,145,728
 每页 K 字节 = 49,152
-算术强度 = 3,145,728 / 49,152 = 64 FLOP/B
+算术强度 = 3,145,728 / 49,152 = 64 FLOP/B（对比 per-row 的 4 FLOP/B）
 ```
 
 ### 8.2 代码：一次载入、4 个 dot、逐元素加
@@ -413,7 +451,7 @@ def _get_row_starts(device, rows):
 | 每页 MAC（打包，16 行） | `4×16×128×192` | 1,572,864 |
 | 算术强度（per-row） | `2·MAC / 48KiB` | 4 FLOP/B |
 | 算术强度（打包） | `2·MAC / 48KiB` | **64 FLOP/B** |
-| K 复用倍数 | `GROUP_ROWS` | 16 |
+| K 复用倍数 | `GROUP_ROWS` | 16（64 行请求：64 次读 → 4 次读） |
 | 打包 UB 占用 | q+K+acc+tmp | ≈112 KiB / 192 KiB |
 | topk 兜底 workspace | `rows × 20,480B` | 512 行 = 10 MiB |
 | 1024 行 case 的 K 流量 | 2752 页 × 48 KiB | ≈129 MiB |
@@ -423,6 +461,20 @@ def _get_row_starts(device, rows):
 `benchmark/qsa_cann_ascend_baseline.py`，同进程交替 A/B。
 
 ---
+
+## 10.1 本分支实测汇总
+
+18 个部署 case，kernel 模式，同一进程内与 CANN 基线交替（`pr/qsa-prefill` 上，
+**不含** decode 模块，所以 dql=1 宽 bf16 走的是回退路径）：
+
+| | 均值 SpeedUp |
+| --- | ---: |
+| bf16 | 1.305 |
+| int8 | 1.449 |
+
+工作分支（装了 decode、dql=1 走 grouped 复用）对应 bf16 **1.360**；差额集中在
+128/256/512 × 16896 这几个 case（本分支 0.888/0.837/0.833，工作分支 1.147/1.127/1.059）。
+int8 不受影响（grouped 只支持 bf16），1.449 与工作分支的 1.418 在漂移范围内。
 
 ## 11. 优化点 → 代码位置
 

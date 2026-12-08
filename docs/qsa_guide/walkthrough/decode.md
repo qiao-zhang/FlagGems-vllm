@@ -6,7 +6,8 @@
 > 里的实测来源。
 >
 > 前置：读过 `01`（算子在算什么）和 `02`（形状浪费）。第一次读可以跳过所有"为什么快"，
-> 只跟执行流走一遍，第二遍再回来看数字。
+> 只跟执行流走一遍，第二遍再回来看数字。形状/步长/内存地图的通用部分见
+> [`shapes_and_layouts.md`](shapes_and_layouts.md)。
 
 ---
 
@@ -247,6 +248,40 @@ geometry = _grouped_geometry(rows, columns, k_cache.shape[1], tiles_per_page,
 
 ## 6. 执行逻辑 D：逐页 score kernel
 
+### 6.0 先看形状：这一步每个东西长什么样
+
+读 kernel 之前先把形状写在纸上（更一般的坐标/步长/内存地图见
+[`shapes_and_layouts.md`](shapes_and_layouts.md)）：
+
+| 名字 | 形状 | 谁的第几维 |
+| --- | --- | --- |
+| `q` | `[rows, 4, 128]` | 行 / head / dim |
+| `qt` | `[4, 128]` | dot 的 M=4、K=128 |
+| `keys` | `[192, 128]` | 一页的 192 个 token × dim |
+| `keys.T` | `[128, 192]` | dot 的 B：K=128、N=192 |
+| `prod` | `[4, 192]` | 每页每 head 的乘积 |
+| `score` | `[192]` | 按 head 求和后的页内分数 |
+| logits 行 | `[16896]` | 页与页在列方向上相邻 |
+| `block_indices` 行 | `[512]` | 逻辑列号 |
+
+地址都手算（`q` 连续时 `stride = (512, 128, 1)`）：
+
+```
+qt[h, d]      = q + row*512 + h*128 + d
+keys[t, d]    = k_cache + physical*24576 + t*128 + d
+score[c]      -> logits + row*columns + c
+```
+
+**尺寸是怎么定的**：`M` 只补到真实 head 数（`PAD_HEADS=4`），`N` 用页宽（192），
+`K` 是 `head_dim=128`。这三句话分别对应 `optimizations/decode/02`、`06` 和"必须先连续"。
+
+```python
+# dot 的两种写法，数学上完全一样：
+prod = tl.dot(qt, tl.trans(keys))            # [4,128] x [128,192] -> [4,192]
+# 等价于把 4 个 head 分别做 dot 再拼起来；trans 不搬数据，只改变 cube 读 L1 的顺序
+```
+
+
 ### 6.1 发射前：grid 与参数
 
 ```python
@@ -386,7 +421,7 @@ score 时间 ≈ 0.95 ms（guide 00 的拆分）
 ## 7. 执行逻辑 E：grouped（bf16 宽 batch 的默认路径）
 
 逐页 kernel 的问题是"每页一次 cube↔vector 握手"，而且 top-k 只能等所有分数写完。
-grouped 把 10 页打成一个 2048 列的组：
+grouped 把 10 页打成一个 2048 列的组（`[4, 2048]` 乘积 → `[2048]` 分数 → `2×512` 候选，见 `shapes_and_layouts.md` 的 4.2）：
 
 ```python
 for g in tl.static_range(0, GROUPS):           # 9 组
@@ -419,10 +454,10 @@ rows × groups × pad_heads × seg × 2B
 = 512 × 9 × 4 × 2048 × 2 = 75,497,472 B = 72 MiB
 ```
 
-props：
+props（`SLOTS = groups + 2 = 11`，最后两槽给归并暂存）：
 
 ```
-rows × slots × 2·TOPK × 4B = 512 × 10 × 1024 × 4 = 20 MiB
+rows × slots × 2·TOPK × 4B = 512 × 11 × 1024 × 4 = 22 MiB
 ```
 
 > 这就是为什么 grouped 只对宽 batch 开：几十 MiB 的 workspace 对 8 行是浪费。
@@ -471,8 +506,9 @@ def _select_topk(..., geometry=None):
 | 每页 K 字节（bf16） | `page × D × 2` | 192 × 128 × 2 = 48 KiB |
 | 每页算术强度 | `2·MAC / bytes` | 4 FLOP/B |
 | grouped workspace | `rows × groups × pad_heads × seg × 2` | 512×9×4×2048×2 = 72 MiB |
-| grouped props | `rows × slots × 2·topk × 4` | 512×10×1024×4 = 20 MiB |
+| grouped props | `rows × slots × 2·topk × 4`（slots=11） | 512×11×1024×4 = 22 MiB |
 | topk 兜底 workspace | `rows × 20480 B` | 512 × 20 KiB = 10 MiB |
+| 每页输出（logits） | `page × 4B` | 192 × 4 = 768 B |
 | 隐含 K 带宽（512 行） | `≈33k 页 × 48 KiB / 0.95 ms` | ≈1.7 TB/s |
 
 测试依据：`tests/test_qsa_select_paged_decode.py`（accuracy / grouped / page_tail /
@@ -480,6 +516,20 @@ large_pool / tle_topk_safe_geometry）；benchmark：`benchmark/test_qsa_select_
 对 `benchmark/qsa_cann_ascend_baseline.py`，同进程交替 A/B。
 
 ---
+
+## 9.1 本分支实测汇总
+
+14 个部署形状，kernel 模式，同一进程内与 CANN 基线交替（`pr/qsa-decode` 上，
+带共享 top-k 的已落地改动）：
+
+| | 均值 SpeedUp |
+| --- | ---: |
+| bf16 | 1.037 |
+| int8 | 1.010 |
+
+完整工作分支（含 grouped + 192 tile 的全部改动）上是 1.031 / 1.003；两个数在共享机器
+±5% 的漂移内，说明 decode 分支的代码与工作分支等价（逐文件 diff 为空，只有注册表按算子切分）。
+分形状的明细见 `optimizations/decode/*` 各篇引用的 A/B。
 
 ## 10. 优化点 → 代码位置对照
 

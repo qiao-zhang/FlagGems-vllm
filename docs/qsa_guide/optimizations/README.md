@@ -50,8 +50,9 @@
 
 ## 2. 先通读代码，再看单点
 
-如果不熟悉这两个算子，建议先读 `docs/qsa_guide/walkthrough/decode.md` 或
-`docs/qsa_guide/walkthrough/prefill.md`：那两篇顺着一次调用把 host 决策、kernel、top-k
+如果不熟悉这两个算子，建议先读 `docs/qsa_guide/walkthrough/shapes_and_layouts.md`
+（坐标/步长/分块/等价性），再读 `walkthrough/decode.md` 或
+`walkthrough/prefill.md`：那两篇顺着一次调用把 host 决策、kernel、top-k
 走完，并给出字节/MAC/workspace 的完整推导。本篇的每一节都可以当作那两篇某一处的
 "展开细节"。
 
