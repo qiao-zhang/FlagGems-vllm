@@ -441,7 +441,7 @@ for g in tl.static_range(0, GROUPS):           # 9 组
 
 要点：
 
-- **存的是 relu 后的乘积**，不是分数：`[4, 2048]` bf16 一组 = 16 KiB/行/组；
+- **存的是 relu 后的乘积**，不是分数：`[4, 2048]` fp32 一组 = 32 KiB/行/组（bf16 模式 16 KiB，但多一次舍入）；
 - 排序在 vector 侧做，与下一组的 dot 重叠；同步事件 id 是 `1+g`，`g` 必须是编译期常量；
 - 每组产出 `TOPK` 个"打包的 value/index 对"（`2*TOPK` 个 fp32），存进 props；
 - 9 组的候选由 merge kernel 合并：先 4 路一对（0-3、4-7），再 2–3 路 final；
@@ -451,7 +451,7 @@ workspace 大小（`_get_grouped_ws`）：
 
 ```
 rows × groups × pad_heads × seg × 2B
-= 512 × 9 × 4 × 2048 × 2 = 75,497,472 B = 72 MiB
+= 512 × 9 × 4 × 2048 × 4 = 150,994,944 B = 144 MiB（bf16 模式 72 MiB）
 ```
 
 props（`SLOTS = groups + 2 = 11`，最后两槽给归并暂存）：
@@ -512,7 +512,7 @@ def _select_topk(..., geometry=None):
 | 每页 MAC | `heads × D × page` | 4 × 128 × 192 = 98,304 |
 | 每页 K 字节（bf16） | `page × D × 2` | 192 × 128 × 2 = 48 KiB |
 | 每页算术强度 | `2·MAC / bytes` | 4 FLOP/B |
-| grouped workspace | `rows × groups × pad_heads × seg × 2` | 512×9×4×2048×2 = 72 MiB |
+| grouped workspace | `rows × groups × pad_heads × seg × 4` | 512×9×4×2048×4 = 144 MiB |
 | grouped props | `rows × slots × 2·topk × 4`（slots=11） | 512×11×1024×4 = 22 MiB |
 | topk 兜底 workspace | `rows × 20480 B` | 512 × 20 KiB = 10 MiB |
 | 每页输出（logits） | `page × 4B` | 192 × 4 = 768 B |

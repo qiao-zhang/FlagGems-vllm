@@ -15,7 +15,9 @@
 """Paged QSA selection for Ascend: BF16/INT8 scores, group indices."""
 
 import os
+import threading
 import warnings
+from collections import OrderedDict
 from functools import lru_cache
 
 import torch
@@ -133,7 +135,7 @@ def _score_pad_heads(device_index, heads: int) -> int:
     Mirrors ``qsa_select_paged_decode._score_pad_heads``.  ``tl.dot``'s M only
     has to cover the real heads (the cube pads M up to its fractal), so padding
     4 heads to 16 only widened the per-page epilogue and the fixpipe traffic.
-    Only head counts that fit below 16 are narrowed; 8/16/32/64 keep the legacy
+    Head counts below 16 (1..8) are narrowed on 910B; 16/32/64 keep the legacy
     ``max(16, next_pow2(heads))``, and other SKUs keep M=16 until M<16 is
     verified there.
     """
@@ -183,8 +185,61 @@ def _request_owners(
     tl.store(Owners + rows, owners, mask=rows < ROWS)
 
 
-_ROW_STARTS_CACHE: dict = {}
-_TOPK_WS_CACHE: dict = {}
+# Scratch is pooled by row bucket with a byte budget: batch sizes change every
+# step, and an exact-row cache would keep one workspace per size ever seen.
+_SCRATCH_ROW_GRAN = 64
+try:
+    _SCRATCH_BUDGET_BYTES = max(
+        0, int(float(os.environ.get("FLAGGEMS_QSA_SCRATCH_MB", "512")) * 1024 * 1024)
+    )
+except ValueError:
+    _SCRATCH_BUDGET_BYTES = 512 * 1024 * 1024
+_SCRATCH_LOCK = threading.Lock()
+_SCRATCH: "OrderedDict[tuple, tuple]" = OrderedDict()
+_SCRATCH_BYTES = 0
+
+
+def _scratch_rows(rows: int) -> int:
+    return max(_SCRATCH_ROW_GRAN, triton.cdiv(rows, _SCRATCH_ROW_GRAN) * _SCRATCH_ROW_GRAN)
+
+
+def _scratch_stats() -> dict:
+    with _SCRATCH_LOCK:
+        return {
+            "entries": len(_SCRATCH),
+            "bytes": _SCRATCH_BYTES,
+            "budget": _SCRATCH_BUDGET_BYTES,
+        }
+
+
+def _scratch_reset() -> None:
+    global _SCRATCH_BYTES
+    with _SCRATCH_LOCK:
+        _SCRATCH.clear()
+        _SCRATCH_BYTES = 0
+
+
+def _scratch_take(key, nbytes, factory, protect=()):
+    global _SCRATCH_BYTES
+    with _SCRATCH_LOCK:
+        item = _SCRATCH.get(key)
+        if item is not None:
+            _SCRATCH.move_to_end(key)
+            return item[0]
+        if nbytes > _SCRATCH_BUDGET_BYTES:
+            return factory()
+        while _SCRATCH_BYTES + nbytes > _SCRATCH_BUDGET_BYTES:
+            victim = next((k for k in _SCRATCH if k not in protect), None)
+            if victim is None:
+                break
+            _, size = _SCRATCH.pop(victim)
+            _SCRATCH_BYTES -= size
+        buf = factory()
+        _SCRATCH[key] = (buf, nbytes)
+        _SCRATCH_BYTES += nbytes
+        return buf
+
+
 # persistent_topk's radix route splits the batch by workspace capacity and does
 # not offset later batches, so every row passed to one call must fit in one
 # batch: 20480 B/row (its 4264 int32 slots rounded up).  Cap the workspace so a
@@ -215,31 +270,31 @@ def _get_logits(rows, width, device, slack):
     return buf
 
 
-def _get_topk_workspace(device, rows: int) -> torch.Tensor:
+def _get_topk_workspace(device, rows: int, protect=()) -> torch.Tensor:
     """Cached persistent_topk workspace sized for one radix batch."""
-    key = (device, rows)
-    buf = _TOPK_WS_CACHE.get(key)
-    if buf is None:
-        size = max(1024 * 1024, rows * _TOPK_WS_BYTES_PER_ROW)
-        buf = torch.empty((size,), dtype=torch.uint8, device=device)
-        _TOPK_WS_CACHE[key] = buf
-    return buf
+    bucket = _scratch_rows(rows)
+    size = max(1024 * 1024, bucket * _TOPK_WS_BYTES_PER_ROW)
+
+    def _make():
+        return torch.empty((size,), dtype=torch.uint8, device=device)
+
+    return _scratch_take(("topk_ws", device, bucket), size, _make, protect)
 
 
-def _get_row_starts(device, rows):
+def _get_row_starts(device, rows, protect=()):
     """Cached all-zero row starts for the TLE ranges entry.
 
     Every row selects ``[0, visible_blocks[row])``, so the ranges kernel is
     skipped by handing the pipeline a zero row-start buffer.  Building it with
     ``torch.zeros`` costs one launch per call (137us at small batches), so the
-    buffer is cached per (device, rows) like the decode op does.
+    buffer is cached per row bucket like the decode op does.
     """
-    key = (device, rows)
-    buf = _ROW_STARTS_CACHE.get(key)
-    if buf is None:
-        buf = torch.zeros((rows,), dtype=torch.int32, device=device)
-        _ROW_STARTS_CACHE[key] = buf
-    return buf
+    bucket = _scratch_rows(rows)
+
+    def _make():
+        return torch.zeros((bucket,), dtype=torch.int32, device=device)
+
+    return _scratch_take(("row_starts", device, bucket), bucket * 4, _make, protect)
 
 
 def _would_group(q, cache, table, width, rows, max_query_len, identity_owners):
@@ -787,7 +842,10 @@ def qsa_select_paged_prefill(
     INT8 variant: ``q``/``k_cache`` are int8 and carry dequant scales —
     ``q_scale`` [rows,H] and ``k_scale`` [pages,page_size,1] (fp16/fp32),
     scoring per CANN QuantLightningIndexer: ``relu(dot*q_scale*k_scale)``
-    summed over heads. BF16 calls must not pass scales.
+    summed over heads. BF16 calls must not pass scales. Scales must be
+    finite and non-negative: the epilogue applies relu before scaling and
+    factors ``k_scale`` out of the head sum, which is equivalent only for a
+    non-negative scale.
 
     When the whole compressed width fits in ``token_topk//compress_ratio``
     every visible column is selected, so the scores are skipped entirely
@@ -859,8 +917,12 @@ def qsa_select_paged_prefill(
                 f"k_scale must be {tuple(k_cache.shape[:3])}, "
                 f"got {tuple(k_scale.shape)}"
             )
+        if q_scale.device != q.device:
+            raise ValueError("q_scale must be on the same device as q")
         if q_scale.stride() != (q.shape[1], 1):
             raise ValueError("q_scale must be contiguous")
+        if k_scale.device != q.device:
+            raise ValueError("k_scale must be on the same device as q")
         if k_scale.stride(-1) != 1 or k_scale.stride(1) != 1:
             raise ValueError("k_scale must be contiguous")
     if max_query_len < 0 or max_seq_len < 0:

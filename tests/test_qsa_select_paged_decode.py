@@ -1203,3 +1203,45 @@ def test_qsa_select_paged_decode_cross_device_operand():
     args[1] = args[1].cpu()
     with pytest.raises(ValueError):
         qsa_select_paged_decode(*args)
+
+
+def _decode_backend_module():
+    import importlib
+
+    return importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
+    )
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_ascend_decode_grouped_workspace_dtype():
+    mod = _decode_backend_module()
+    dev = torch.empty(1, device=device).device
+    ws = mod._get_grouped_ws(dev, 8, 4, 2048, 9)
+    assert ws.dtype == mod._GROUPED_WS_DTYPE
+    if ws.dtype == torch.float32:
+        # 1 + 2^-8 is not representable in bf16; the fp32 workspace must keep it.
+        ws[0] = 1 + 1 / 256
+        assert float(ws[0]) == 1 + 1 / 256
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_ascend_decode_scratch_cache_bounded(monkeypatch):
+    mod = _decode_backend_module()
+    dev = torch.empty(1, device=device).device
+    budget = 64 * 1024 * 1024
+    monkeypatch.setattr(mod, "_SCRATCH_BUDGET_BYTES", budget)
+    mod._scratch_reset()
+    try:
+        for rows in (8, 16, 64, 128, 512, 1024):
+            mod._get_grouped_ws(dev, rows, 4, 2048, 9)
+            mod._get_grouped_props(dev, rows, 11, 512)
+        stats = mod._scratch_stats()
+        assert stats["bytes"] <= budget
+        assert stats["entries"] <= 8
+        # A new batch size in the same 64-row bucket reuses the allocation.
+        a = mod._get_grouped_ws(dev, 100, 4, 2048, 9)
+        b = mod._get_grouped_ws(dev, 120, 4, 2048, 9)
+        assert a.data_ptr() == b.data_ptr()
+    finally:
+        mod._scratch_reset()

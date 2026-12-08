@@ -12,7 +12,8 @@
 
 > **形状与内存（就地复习）**：`visible` 被直接当作 top-k 的领域终点（`row_starts=0,
 > row_ends=visible`），所以 logits 的列 `[0, visible)` 才是候选；`block_indices` 存列号。
-> workspace 按 `rows × 20480B` 分；logits 是 `[rows, width]`、行 stride = width。
+> workspace 按 64 行分桶、总预算 512 MiB（`FLAGGEMS_QSA_SCRATCH_MB`）；logits 是
+> `[rows, width]`、行 stride = width；INT8 的 `q_scale/k_scale` 必须与 q 同 device。
 > grouped 的行基址必须 rebase 到 `starts[0]`，否则"打包行"和"从 0 开始的缓冲区"会错位。
 
 ## 1. 修复 A：top-k workspace 按行数分配并缓存

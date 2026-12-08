@@ -108,7 +108,7 @@ if MANUAL_SYNC:
 `sort_1d_pack + sync_block + tl.dot` 三者同 kernel 时，CANN 9.2.1 的 `bishengir-opt`
 解析不了编译器产出的 v6 字节码（见 `09` 章）。QSA 的做法是**只在这一个 kernel 编译期间**
 把 `linalg_to_bc_by_triton_mlir_opt` 换成 `--emit-bytecode-version=4`，失败就退回自动同步版本。
-环境变量 `FLAGGEMS_ASCEND_QSA_GROUPED_SYNC=0` 可以整体关掉。
+环境变量 `FLAGGEMS_ASCEND_QSA_GROUPED_SYNC=0` 只关手工同步（rows≥256 仍走自动同步版）。
 
 ### 实测
 
@@ -138,8 +138,10 @@ capture 0.99999。
   （int8 的 epilogue 便宜，grouped 的收益不足以覆盖额外的 GM 往返）。
 - **group 数必须落在 8–9**：共享归并只精确到 7 路；一个 kernel 里做三级归并在 910B 上会
   fault（`07` 章记录过这次失败的尝试）。
-- **workspace 不小**：512 行时 `rows * groups * pad_heads * seg` 的 bf16 ≈ **72 MiB**；
+- **workspace 不小**：512 行时 `rows * groups * pad_heads * seg` 的 fp32 ≈ **144 MiB**（bf16 模式 72 MiB）；
   多 buffer 方案没有采用，槽位按 (row, group) 分配。
+- **精度契约**：workspace 默认 fp32；bf16 模式（`FLAGGEMS_QSA_GROUPED_WS=bf16`）
+  会在 head 求和前多一次舍入，近并列时可能翻转，属于显式近似。
 - **别把 4 条 lane 的旧结论套过来**：grouped 的 group lane（`GSPLIT`）是另一套参数，见 `05` 篇。
 - **回退路径要留着**：`_GROUPED_ENABLED`、`FLAGGEMS_ASCEND_QSA_GROUPED_SYNC=0`、
   编译失败自动降级——三条路都要能跑。

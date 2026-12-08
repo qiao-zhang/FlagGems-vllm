@@ -155,7 +155,7 @@ prefill 打包的 M 是 16 行 query——这是两个算子最本质的区别�
 | 步骤 | 形状 | 内存 |
 | --- | --- | --- |
 | 一页的乘积 | `[4, 192]` | 写进 workspace 的 `(row, group)` 槽，偏移 `i*192` |
-| 一组（10 页） | `[4, 2048]` | 16 KiB bf16 |
+| 一组（10 页） | `[4, 2048]` | 32 KiB fp32（bf16 模式 16 KiB） |
 | 组内求和 | `[2048]` | 无效列置 −∞ |
 | 组内排序 | `2*512` 个 fp32（value/index 打包） | 写进 props 的 `(row, group)` 槽 |
 | 归并 9 组 | `2*512` | 先 4 路一对，再 2–3 路 final |
@@ -201,7 +201,7 @@ addr = ((row * WS_SLOTS + slot) * PAD_HEADS + head) * SEG + off
 - `slot` 在手工同步模式下是 `group`（9 个），自动同步模式复用 0 号槽；
 - `head` 是 `PAD_HEADS`（4）；
 - `off = i*PAGE_SIZE + t`，即"组内第 i 页的第 t 个 token"；
-- 一个槽 `4*2048*2B = 16 KiB`。
+- 一个槽 `4*2048*4B = 32 KiB`（fp32；bf16 模式 16 KiB）。
 
 ### 5.3 props（排序候选）
 
