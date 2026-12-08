@@ -1336,11 +1336,13 @@ def test_ascend_prefill_two_streams_do_not_share_scratch():
     expected2 = args2[8].clone()
     s1, s2 = torch.npu.Stream(), torch.npu.Stream()
     for _ in range(3):
-        args1[8].fill_(-1)
-        args2[8].fill_(-1)
+        # Reset on the same stream that writes the output, so the fill and the
+        # operator's stores are ordered.
         with torch.npu.stream(s1):
+            args1[8].fill_(-1)
             op(*args1)
         with torch.npu.stream(s2):
+            args2[8].fill_(-1)
             op(*args2)
         torch.npu.synchronize()
         assert torch.equal(args1[8], expected1)

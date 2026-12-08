@@ -26,6 +26,7 @@ import triton.language as tl
 import triton.language.extra.cann.libdevice as libdevice
 
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
+
 try:
     # The decode operator owns these two helpers; use it when it is installed.
     from flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode import (
@@ -51,12 +52,14 @@ except ImportError:  # pragma: no cover - prefill ships without the decode op
             pos = c * BLOCK + lane
             tl.store(out_row + pos, pos, mask=pos < n)
             tl.store(out_row + pos, -1, mask=(pos >= n) & (pos < TOPK))
+
+
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    _TLE_IMPORT_OK as _TLE_TOPK_OK,
+)
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     SEGSORT_SEG,
     _run_segsort_route,
-)
-from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
-    _TLE_IMPORT_OK as _TLE_TOPK_OK,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _top_k_per_row_prefill as _tle_top_k_with_ranges,
@@ -216,12 +219,15 @@ try:
 except ValueError:
     _SCRATCH_BUDGET_BYTES = 512 * 1024 * 1024
 _SCRATCH_LOCK = threading.Lock()
+_LOGITS_LOCK = threading.Lock()
 _SCRATCH: "OrderedDict[tuple, tuple]" = OrderedDict()
 _SCRATCH_BYTES = 0
 
 
 def _scratch_rows(rows: int) -> int:
-    return max(_SCRATCH_ROW_GRAN, triton.cdiv(rows, _SCRATCH_ROW_GRAN) * _SCRATCH_ROW_GRAN)
+    return max(
+        _SCRATCH_ROW_GRAN, triton.cdiv(rows, _SCRATCH_ROW_GRAN) * _SCRATCH_ROW_GRAN
+    )
 
 
 def _stream_key():
@@ -300,19 +306,22 @@ def _get_logits(rows, width, device, slack):
     stream = _stream_key()
     key = (stream, device, bucket, width)
     need = rows * width + slack
-    buf = _LOGITS_CACHE.get(key)
-    if buf is None or buf.numel() < need:
+    with _LOGITS_LOCK:
+        buf = _LOGITS_CACHE.get(key)
+        if buf is not None and buf.numel() >= need:
+            return buf
         size = bucket * width + slack
-        if sum(t.numel() for t in _LOGITS_CACHE.values()) + size > _LOGITS_BUDGET:
+        held = sum(t.numel() for t in _LOGITS_CACHE.values())
+        if held + size > _LOGITS_BUDGET:
             # Trim this stream only; another stream may still be reading its
             # buffers and the allocator must not reuse them here.
             for stale in [k for k in _LOGITS_CACHE if k[0] == stream]:
                 del _LOGITS_CACHE[stale]
+            held = sum(t.numel() for t in _LOGITS_CACHE.values())
         buf = torch.empty(size, device=device, dtype=torch.float32)
-        held = sum(t.numel() for t in _LOGITS_CACHE.values())
         if held + size <= _LOGITS_BUDGET:
             _LOGITS_CACHE[key] = buf
-    return buf
+        return buf
 
 
 def _get_topk_workspace(device, rows: int, protect=()) -> torch.Tensor:
