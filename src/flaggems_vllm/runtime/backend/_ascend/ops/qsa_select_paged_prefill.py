@@ -179,7 +179,9 @@ def _score_block_n(q, cache, table, width):
         and 4096 <= width <= 25600
         and _is_910b(index)
     )
-    return 256 if eligible else 32
+    # Use the page width itself (192) instead of padding to 256: the dot
+    # accepts N=192 and the page tile no longer reads 64 dead rows.
+    return cache.shape[1] if eligible else 32
 
 
 @triton.jit(do_not_specialize=["ROWS", "REQUESTS"])
@@ -269,7 +271,7 @@ def _would_group(q, cache, table, width, rows, max_query_len, identity_owners):
         _SCORE_GROUP_OK
         and not identity_owners
         and q.shape[1] == 4
-        and _score_block_n(q, cache, table, width) == 256
+        and _score_block_n(q, cache, table, width) >= 128
         and rows >= _SCORE_GROUP_ROWS
         and (max_query_len or 0) >= _SCORE_GROUP_ROWS
     )
@@ -328,7 +330,7 @@ def _paged_score_910b(
 ):
     """Page-aligned cube score: a work item is one (row, page tile).
 
-    ``BLOCK_N`` covers a whole page when ``PAGE <= BLOCK_N`` (192 -> 256), so
+    ``BLOCK_N`` covers a whole page when ``PAGE <= BLOCK_N`` (192 -> 192), so
     the physical page is a scalar and the K load stays affine; a 128-column
     tile straddles two pages and forces a per-lane gather.  The row loop keeps
     q/visible/request outside the tile loop, so they are read once per row
