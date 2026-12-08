@@ -140,7 +140,8 @@ capture 0.99999。
   fault（`07` 章记录过这次失败的尝试）。
 - **workspace 不小**：512 行时 `rows * groups * pad_heads * seg` 的 fp32 ≈ **144 MiB**（bf16 模式 72 MiB）；
   多 buffer 方案没有采用，槽位按 (row, group) 分配。
-- **精度契约**：workspace 默认 fp32；bf16 模式（`FLAGGEMS_QSA_GROUPED_WS=bf16`）
+- **精度契约**：workspace 默认 fp32，并有一个端到端构造反例测试（manual/auto 两种同步形式：
+  近并列输入下 fp32 保持顺序，bf16 会翻转）；bf16 模式（`FLAGGEMS_QSA_GROUPED_WS=bf16`）
   会在 head 求和前多一次舍入，近并列时可能翻转，属于显式近似。
 - **别把 4 条 lane 的旧结论套过来**：grouped 的 group lane（`GSPLIT`）是另一套参数，见 `05` 篇。
 - **回退路径要留着**：`_GROUPED_ENABLED`、`FLAGGEMS_ASCEND_QSA_GROUPED_SYNC=0`、

@@ -444,7 +444,7 @@ for g in tl.static_range(0, GROUPS):           # 9 组
 
 要点：
 
-- **存的是 relu 后的乘积**，不是分数：`[4, 2048]` fp32 一组 = 32 KiB/行/组（bf16 模式 16 KiB，但多一次舍入）；
+- **存的是 relu 后的乘积**，不是分数：`[4, 2048]` fp32 一组 = 32 KiB/行/组（bf16 模式 16 KiB，但多一次舍入；`test_ascend_decode_grouped_fp32_keeps_near_tie_order` 用构造反例钉住这点）；
 - 排序在 vector 侧做，与下一组的 dot 重叠；同步事件 id 是 `1+g`，`g` 必须是编译期常量；
 - 每组产出 `TOPK` 个"打包的 value/index 对"（`2*TOPK` 个 fp32），存进 props；
 - 9 组的候选由 merge kernel 合并：先 4 路一对（0-3、4-7），再 2–3 路 final；
