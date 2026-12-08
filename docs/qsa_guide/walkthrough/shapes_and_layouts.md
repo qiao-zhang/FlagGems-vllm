@@ -374,7 +374,7 @@ logits 的 workspace 复用同一块，所以 chunk 不影响结果，只影响 
 | `BLOCK_N` 256 → 192 | 不变（死列被 mask） | 每页 K 64→48 KiB（−25%），fixpipe 也 −25% | bf16 decode −9…−16%，prefill −17…−33% |
 | `PAD_HEADS` 16 → 4 | 不变（0 行） | epilogue/fixpipe 的 M 从 16 行降到 4 行 | decode int8 score −12.0%，bf16 −3.4% |
 | 16 行打包 | 不变（M 方向独立） | K 读取次数 /16，K 字节 /16 | 1024 行 case 1.26x（对 CANN） |
-| grouped（存乘积） | 不变（7.8 的引理） | 多 72 MiB workspace 读写，少每页一次握手 | 512 行 −18…−22% |
+| grouped（存乘积） | 不变（7.8 的引理） | 多 144 MiB workspace 读写，少每页一次握手 | 512 行 −18…−22% |
 | 页 lane 2/3/4 条 | 不变（页的划分） | 摊平 `visible` 的尾部不均衡 | 宽 batch −6…−10% |
 | int8 | 不变（7.4/7.6） | 每页字节减半，int32 精确累加 | epilogue 占比升高，需单独调参 |
 | `make_block_ptr` | 不变（地址生成方式） | 去掉逐 lane 地址计算 | prefill 8–9%，decode 无效 |

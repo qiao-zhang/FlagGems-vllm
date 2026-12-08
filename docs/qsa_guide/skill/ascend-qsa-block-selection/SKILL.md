@@ -169,7 +169,7 @@ for g in tl.static_range(0, GROUPS):          # g must stay constexpr
 
 Rules that make it correct:
 
-- **one workspace slot per (row, group)** (72 MiB at 512 rows) — no overwrite races;
+- **one workspace slot per (row, group)** (144 MiB fp32 at 512 rows; bf16 opt-in is 72) — no overwrite races;
 - **event id = 1+g must be compile-time** (static loop); a dynamic `g` silently
   breaks the handshake (capture drops to 0.674);
 - group count must be 8–9: the shared merge is exact only to 7 ways, and a

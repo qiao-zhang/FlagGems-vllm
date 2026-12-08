@@ -208,7 +208,7 @@ score 组 1 / sort 组 1"交错，最后把 9 组的候选归并。
 
 （指下半代码）代码里最关键的是三件事：第一，存的是 relu 后的乘积，不是分数，
 所以 vector 侧还要做 head 求和；第二，每组一个 workspace 槽，地址是
-`(row, group, head, offset)`，512 行大约 72 MiB；第三，用 `sync_block_set/wait`，
+`(row, group, head, offset)`，512 行大约 144 MiB（fp32）；第三，用 `sync_block_set/wait`，
 事件 id 是 `1+g`。
 
 为什么结果不变？一句话：如果某个元素在全局前 512，它一定在它自己那组的前 512 里，
