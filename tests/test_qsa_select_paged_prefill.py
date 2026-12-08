@@ -1289,3 +1289,35 @@ def test_ascend_prefill_select_all_skips_score(monkeypatch, int8):
     for row, n in enumerate((256, 400, 512)):
         expected[row, :n] = torch.arange(n, device=_ASCEND_DEVICE)
     assert torch.equal(args[8], expected)
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_scale_must_be_on_device():
+    for index in (10, 11):
+        args, _ = ascend_make_inputs((1024,), int8=True, seed=7)
+        args = list(args)
+        args[index] = args[index].cpu()
+        with pytest.raises(ValueError):
+            op(*args)
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_scratch_cache_bounded(monkeypatch):
+    module = import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    budget = 64 * 1024 * 1024
+    monkeypatch.setattr(module, "_SCRATCH_BUDGET_BYTES", budget)
+    module._scratch_reset()
+    try:
+        for rows in (8, 64, 128, 512, 1024, 2048):
+            module._get_topk_workspace(_ASCEND_DEVICE, rows)
+            module._get_row_starts(_ASCEND_DEVICE, rows)
+        stats = module._scratch_stats()
+        assert stats["bytes"] <= budget
+        assert stats["entries"] <= 8
+        a = module._get_topk_workspace(_ASCEND_DEVICE, 100)
+        b = module._get_topk_workspace(_ASCEND_DEVICE, 120)
+        assert a.data_ptr() == b.data_ptr()
+    finally:
+        module._scratch_reset()
