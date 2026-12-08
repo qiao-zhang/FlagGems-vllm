@@ -259,36 +259,6 @@ def test_my_new_op(shape, dtype):
     gems_assert_close(result, expected, rtol=1e-3, atol=1e-5)
 ```
 
-## Route Validity
-
-When an operator has multiple execution paths (hardware specialization, shape
-thresholds, fallbacks), **a green test suite does not prove you exercised the
-path you meant to measure**. Real case: the QSA decode pad-free route lost a
-cached dict during dead-code cleanup, the helper raised `NameError`, an
-`except` swallowed it and silently fell back to `persistent_topk`; all 140
-tests passed (the fallback is correct too), but the performance numbers were
-the fallback's.
-
-Recommendations:
-
-1. Add an **observable assertion for each route**: launch counts, env switches,
-   warnings/logs, or call the internal dispatch and assert the branch taken;
-2. For selection/index outputs, assert **per-row set or bit equality** (compare
-   after sorting), not just numerical closeness;
-3. Force each route with env vars and run **both the main path and the
-   fallback**;
-4. When A/B benchmarking, print the route actually taken and record it next to
-   the timing.
-
-```python
-# Cover both the main path and the fallback
-monkeypatch.setenv("FLAGGEMS_ASCEND_QSA_TOPK", "persistent")
-gems_assert_equal(result.sort(1).values, ref.sort(1).values)
-
-monkeypatch.delenv("FLAGGEMS_ASCEND_QSA_TOPK")
-gems_assert_equal(result.sort(1).values, ref.sort(1).values)
-```
-
 ## Next Steps
 
 - [Coverage reporting](coverage.md)
