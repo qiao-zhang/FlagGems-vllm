@@ -127,7 +127,7 @@ optimizations/*（每篇的"实测"与"边界"） → 10.1 公式 → 10.4 命�
 | PR 分支 | `pr/qsa-decode`（含与上游一致的 `persistent_topk` 修复）、`pr/qsa-prefill`（不含），均以 `248d413` 为根，纯代码 |
 | decode 正确性 | 三个 Ascend 测试文件合计 **202 passed / 153 skipped**（decode 单文件 148/13） |
 | prefill 正确性 | 46 passed / 140 skipped |
-| decode 性能（14 形状，`248d413` 为根） | bf16 **1.024** / int8 **0.993**（同进程交替 A/B；旧 unroll=4 时 bf16 为 0.988） |
+| decode 性能（14 形状，`248d413` 为根） | bf16 **1.024** / int8 **0.975**，28 case 合计 **1.000**、中位 0.905（同进程交替 A/B、3 轮；旧 unroll=4 时 bf16 0.988） |
 | decode 性能（合入 PR #1027 新 base） | 14 形状 bf16 **1.006** / int8 **0.965**，合计 28 case **0.986**、中位 0.902（同进程交替 A/B、3 轮中位数；修复 `TRITON_ALL_BLOCKS_PARALLEL` 之前 int8 仅 0.904） |
 | prefill 性能（18 case） | 工作分支 bf16 **1.377** / int8 **1.457**；独立分支 1.305 / 1.449 |
 | 已知差异 | prefill 分支不含 decode 模块，dql=1 宽 bf16 走回退（0.83–0.89）；新 base 上的 int8 融合选择被 bishengir 挡住（`07 §7.11`），int8 仍是 page+segsort |
