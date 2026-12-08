@@ -45,7 +45,10 @@ module hands wider batches to persistent_topk instead.  The split is a QSA
 choice: ``top_k_per_row_prefill`` itself is unmodified.
 Without TLE custom ops everything uses persistent_topk's radix-histogram
 route (~300us/row).  The TLE path serves decode_query_len == 1 only; longer
-speculative queries stay on persistent_topk.
+speculative queries stay on persistent_topk.  Note that ``persistent_topk``
+only accepts ``k in (512, 1024, 2048)``, so an Ascend ``block_topk`` outside
+that set (the generic contract allows 1..4096) must be served by the TLE path
+or it raises inside the shared op; production configs use 512/2048.
 """
 
 import logging
@@ -56,6 +59,7 @@ from functools import lru_cache
 import torch
 import triton
 import triton.language as tl
+import triton.language.extra.cann.libdevice as libdevice
 
 from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK, _get_logits
 from flaggems_vllm.runtime import torch_device_fn
@@ -66,9 +70,6 @@ from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _top_k_per_row_prefill as _tle_top_k_with_ranges,
 )
-from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_decode import (
-    top_k_per_row_decode as _tle_top_k_per_row_decode,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,9 @@ _ASCEND_QSA_DTYPES = (torch.bfloat16, torch.int8)
 _INT8_SCALE_DTYPES = (torch.float16, torch.float32)
 
 _SCORE_MAX_BLOCK_N = 256
+# Largest K pool (pages) that still favours the unmasked interior tile; see
+# the load comment in the score kernel for the measured crossover.
+_INTERIOR_UNMASKED_MAX_PAGES = 8192
 _SCORE_NUM_WARPS = 4
 # Page-loop unrolling: 4 lets the compiler interleave the next page's DMA with
 # the current dot.  A/B on 910B (rows/columns, do_bench_npu): 32/16896 1.07x,
@@ -149,12 +153,13 @@ _TLE_TOPK_BAD_VOCAB: set = set()  # per-vocab compile failures (UB overflow)
 # Probed failure zones of the TLE pipeline (flagtree 0.7.1a1 + bishengir
 # 1.2.0, tools/dbg_ascend_tle_topk_probe.py) — route around them until the
 # upstream op is fixed:
-#   * vocab an exact multiple of 4096 with >= 4 full segments (16384,
-#     32768): the segsort merge SILENTLY drops ~12% of the true top-k
+#   * eight seg-sort segments (one more than the second merge level can hold):
+#     the merge SILENTLY drops part of the last way
 #   * vocab > 32768: outside the probed scope
 #   * rowsort UB-overflows at vocab 5632-6144 (and possibly lower): those
 #     raise at compile time and are caught per-vocab into _TLE_TOPK_BAD_VOCAB
-_TLE_TOPK_SEG = 4096
+_TLE_TOPK_SEG_LEN = 2048  # upstream segment width up to 8 segments
+_TLE_TOPK_MAX_SEGS = 7
 
 # Rows split between the two topk backends (measured on 910B,
 # columns=16896, k=512).  The shared top_k_per_row_prefill pipeline routes to
@@ -166,9 +171,16 @@ _TLE_TOPK_MAX_ROWS = 64
 
 
 def _tle_topk_safe(columns: int) -> bool:
+    """Whether the shared seg-sort geometry is exact for this width.
+
+    Mirrors the prefill op's rule: the upstream route cuts 2048-wide segments
+    up to 8*2048 columns and 4096-wide beyond, and its second merge level only
+    holds seven ways, so an eight-segment width must stay on persistent_topk.
+    """
     if columns > 32768:
         return False
-    return not (columns % _TLE_TOPK_SEG == 0 and columns // _TLE_TOPK_SEG >= 4)
+    seg_len = _TLE_TOPK_SEG_LEN if columns <= 8 * _TLE_TOPK_SEG_LEN else 4096
+    return triton.cdiv(columns, seg_len) <= _TLE_TOPK_MAX_SEGS
 
 
 def _select_topk(
@@ -191,31 +203,19 @@ def _select_topk(
         and _tle_topk_safe(columns)
     ):
         try:
-            if _tle_top_k_with_ranges is not None:
-                # row i covers [0, visible_blocks[i]): hand the ranges to the
-                # prefill pipeline directly and skip the decode ranges kernel
-                # (and its two temporaries) entirely.
-                _tle_top_k_with_ranges(
-                    logits,
-                    _get_row_starts(logits.device, rows),
-                    visible_blocks,
-                    block_indices,
-                    rows,
-                    logits.stride(0),
-                    logits.stride(1),
-                    block_topk,
-                )
-            else:
-                _tle_top_k_per_row_decode(
-                    logits,
-                    1,
-                    visible_blocks,
-                    block_indices,
-                    rows,
-                    logits.stride(0),
-                    logits.stride(1),
-                    block_topk,
-                )
+            # row i covers [0, visible_blocks[i]): hand the ranges to the
+            # prefill pipeline directly and skip the decode ranges kernel
+            # (and its two temporaries) entirely.
+            _tle_top_k_with_ranges(
+                logits,
+                _get_row_starts(logits.device, rows),
+                visible_blocks,
+                block_indices,
+                rows,
+                logits.stride(0),
+                logits.stride(1),
+                block_topk,
+            )
             return
         except Exception as exc:
             # route-specific compile failure (e.g. rowsort UB overflow):
@@ -227,6 +227,7 @@ def _select_topk(
                 "falls back to persistent_topk",
                 stacklevel=2,
             )
+    # persistent_topk asserts k in (512, 1024, 2048); see the module docstring.
     persistent_topk(
         logits,
         visible_blocks,
@@ -290,6 +291,7 @@ def _qsa_mqa_paged_score_page_kernel(
     BLOCK_D: tl.constexpr,
     WITH_SCALE: tl.constexpr,
     UNROLL: tl.constexpr,
+    INTERIOR_UNMASKED: tl.constexpr,
 ) -> None:
     """Cube score kernel, two-level persistent loop (row outer, page inner).
 
@@ -308,17 +310,25 @@ def _qsa_mqa_paged_score_page_kernel(
     Row-level parallelism is ``grid[0] = min(rows, cores)``; when the batch
     is smaller than the cube core count the page loop is additionally split
     across ``grid[1] = cores // grid[0]`` programs, so a 1-row decode still
-    uses the whole device.
+    uses the whole device.  Wide bf16 batches add four page lanes per row
+    (``grid[1] = 4``): the rows' ``visible`` counts differ by up to 2x, and
+    splitting every row's page stream keeps the cube/DMA pipes busy instead
+    of ending on the unluckiest row.
 
     The 4 indexer heads are zero-padded to PAD_HEADS (tl.dot minimum M);
     padded heads contribute zero score.  int8 (WITH_SCALE) dots natively to
     int32 — exact — then applies the dequant scales in fp32.
     """
+    # Pages one K tile touches: the unmasked interior load (host-gated to
+    # contiguous caches with one tile per page) may read this many pages past
+    # its base, so the fast path needs that much slack in the cache.
+    PAGE_SPAN: tl.constexpr = (BLOCK_N + PAGE_SIZE - 1) // PAGE_SIZE
     heads = tl.arange(0, PAD_HEADS)
     dims = tl.arange(0, BLOCK_D)
     offs = tl.arange(0, BLOCK_N)
     page_stride = tl.num_programs(1)
     lane_page = tl.program_id(1)
+    inv_score_divisor = 1.0 / score_divisor
     for row in range(tl.program_id(0), num_rows, tl.num_programs(0)):
         visible = tl.load(visible_blocks_ptr + row)
         # Rows whose visible columns all fit in block_topk are selected
@@ -364,36 +374,62 @@ def _qsa_mqa_paged_score_page_kernel(
                 )
                 # Clamp both bounds: a hostile page_table entry must not read
                 # outside the cache.  Out-of-range pages are masked by ``live``.
-                safe_page = tl.minimum(tl.maximum(physical_page, 0), num_pages - 1).to(
-                    tl.int64
-                )
-                keys = tl.load(
+                clamped_page = tl.minimum(tl.maximum(physical_page, 0), num_pages - 1)
+                safe_page = clamped_page.to(tl.int64)
+                k_ptrs = (
                     k_cache_ptr
                     + safe_page * stride_cache_block
                     + offs_p[:, None] * stride_cache_token
-                    + dims[None, :],
-                    mask=offs_p[:, None] < PAGE_SIZE,
-                    other=0.0,
+                    + dims[None, :]
                 )
+                if INTERIOR_UNMASKED:
+                    if clamped_page <= num_pages - PAGE_SPAN:
+                        # Interior page: the whole BLOCK_N-row tile (PAGE_SPAN
+                        # pages worth) stays inside the cache, so one unmasked
+                        # single-descriptor DMA is enough.  The columns past
+                        # PAGE_SIZE are dropped by ``live``, so they never
+                        # reach the logits.
+                        keys = tl.load(k_ptrs)
+                    else:
+                        keys = tl.load(
+                            k_ptrs,
+                            mask=offs_p[:, None] < PAGE_SIZE,
+                            other=0.0,
+                        )
+                else:
+                    keys = tl.load(
+                        k_ptrs,
+                        mask=offs_p[:, None] < PAGE_SIZE,
+                        other=0.0,
+                    )
                 if WITH_SCALE:
                     ks = tl.load(
                         k_scale_ptr + safe_page * stride_kscale_block + offs_p,
                         mask=offs_p < PAGE_SIZE,
                         other=0.0,
                     ).to(tl.float32)
-                    prod = (
-                        tl.dot(qt, tl.trans(keys), out_dtype=tl.int32).to(tl.float32)
-                        * qs[:, None]
-                        * ks[None, :]
-                    )
+                    # relu on the exact int32 dot: both dequant scales are
+                    # positive, so relu(qs*ks*dot) == qs*ks*relu(dot).  Applying
+                    # q_scale per head and k_scale once per column saves one
+                    # [PAD_HEADS, BLOCK_N] fp32 multiply per page.
+                    prod = tl.maximum(
+                        tl.dot(qt, tl.trans(keys), out_dtype=tl.int32), 0
+                    ).to(tl.float32)
+                    score = tl.sum(prod * qs[:, None], axis=0) * ks
                 else:
                     prod = tl.dot(qt, tl.trans(keys), out_dtype=tl.float32)
+                    # ``libdevice.relu`` lowers to a library call that the
+                    # backend folds into the L0C exit fixpipe ``pre_relu``
+                    # (hivm-inline-fixpipe), so the relu costs nothing extra.
+                    # ``tl.maximum(x, 0.0)`` cannot: it lowers to
+                    # maxnumf -> vmax + vcmp/vsel NaN fixup, three vector ops
+                    # per page that also block the fixpipe fusion.
+                    score = tl.sum(libdevice.relu(prod), axis=0)
                 # Padded q rows are exactly zero -> their dot rows are zero and
                 # relu keeps them zero; no head mask needed on the output.
-                score = tl.sum(tl.maximum(prod, 0.0), axis=0)
                 tl.store(
                     logits_ptr + row * stride_logits_row + cols,
-                    score / score_divisor,
+                    score * inv_score_divisor,
                     mask=live,
                 )
 
@@ -426,6 +462,8 @@ def qsa_select_paged_decode(
             f"supported: {_ASCEND_QSA_DTYPES}"
         )
     is_int8 = q.dtype == torch.int8
+    if (q_scale is None) != (k_scale is None):
+        raise ValueError("QSA decode: pass both q_scale and k_scale, or neither")
     if is_int8 != (q_scale is not None and k_scale is not None):
         raise ValueError(
             "QSA decode: int8 q/k_cache require q_scale and k_scale; "
@@ -444,6 +482,16 @@ def qsa_select_paged_decode(
         raise ValueError("QSA decode: q must be [rows, heads, head_dim]")
     if k_cache.ndim != 4 or k_cache.shape[2] != 1:
         raise ValueError("QSA decode: k_cache must be [blocks, page_size, 1, dim]")
+    if k_cache.shape[3] != q.shape[2]:
+        raise ValueError(
+            "QSA decode: k_cache head dim must match q "
+            f"({k_cache.shape[3]} != {q.shape[2]})"
+        )
+    if any(
+        t.device != q.device
+        for t in (k_cache, page_table, visible_blocks, block_indices)
+    ) or any(s is not None and s.device != q.device for s in (q_scale, k_scale)):
+        raise ValueError("QSA decode: all operands must be on the same device")
     if page_table.ndim != 2 or page_table.dtype != torch.int32:
         raise ValueError("QSA decode: page_table must be int32 [requests, pages]")
     if visible_blocks.dtype != torch.int32:
@@ -482,6 +530,12 @@ def qsa_select_paged_decode(
         raise ValueError(
             f"QSA decode: block_indices must be {(rows, block_topk)}, "
             f"got {tuple(block_indices.shape)}"
+        )
+    # The fill/top-k kernels address rows as ``row * block_topk``.
+    if block_indices.stride(0) != block_topk:
+        raise ValueError(
+            "QSA decode: block_indices rows must be contiguous "
+            f"(stride(0)={block_indices.stride(0)} != {block_topk})"
         )
     if is_int8:
         if q_scale.shape != (rows, q.shape[1]):
@@ -539,9 +593,37 @@ def qsa_select_paged_decode(
             max(128, triton.next_power_of_2(k_cache.shape[1])),
         )
         tiles_per_page = triton.cdiv(k_cache.shape[1], block_n)
-        cores = _score_programs(q.device.index)
+        # The unmasked interior tile reads BLOCK_N rows from the page base.
+        # That is only provably in-bounds for a contiguous cache where the
+        # whole tile stays in one page: a multi-tile page starts at an offset
+        # and can overrun the page, and a strided cache has no "next page"
+        # adjacency.  Everything else keeps the masked load (still correct).
+        #
+        # It also reads 64 rows past the page (25% more bytes than the masked
+        # form).  Measured on 910B at page 192 (rows=512): the single-descriptor
+        # DMA wins while the pool is re-read from cache (2712 pages +7%, 4096
+        # +6%, 6144 +2%, 8192 even) and the 192-row masked load wins once a
+        # page is touched about once (16384 pages -4%).  Keep the fast form for
+        # the small pools this operator sees in production and fall back for
+        # very large caches.
+        interior_unmasked = (
+            not is_int8
+            and k_cache.is_contiguous()
+            and tiles_per_page == 1
+            and k_cache.shape[0] <= _INTERIOR_UNMASKED_MAX_PAGES
+        )
+        index = q.device.index
+        if index is None:
+            index = torch_device_fn.current_device()
+        cores = _score_programs(index)
         grid0 = min(rows, cores)
         grid1 = max(1, cores // grid0)
+        # Wide-batch bf16: extra page lanes keep more 64 KiB K DMA in flight
+        # and flatten the per-row ``visible`` spread (measured -6~8% at
+        # 256+ rows on 910B).  The 32 KiB int8 tile is neutral there, so it
+        # keeps the plain one-lane grid.
+        if rows >= cores and not is_int8:
+            grid1 = 4
         grid = (grid0, grid1)
         _qsa_mqa_paged_score_page_kernel[grid](
             q,
@@ -573,6 +655,7 @@ def qsa_select_paged_decode(
             BLOCK_D=block_d,
             WITH_SCALE=is_int8,
             UNROLL=_SCORE_UNROLL,
+            INTERIOR_UNMASKED=interior_unmasked,
             num_warps=_SCORE_NUM_WARPS,
         )
         _select_topk(

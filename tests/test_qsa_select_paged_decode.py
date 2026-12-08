@@ -302,6 +302,33 @@ def test_qsa_select_paged_decode_accuracy(shape, topk_cfg, topk_path, monkeypatc
     assert_score_capture(block_indices, scores, block_topk, min_ratio=1 - 1e-4)
 
 
+@pytest.mark.skipif(device != "npu", reason="Ascend routing rule")
+@pytest.mark.parametrize(
+    "columns,safe",
+    [
+        (14336, True),
+        (14337, False),
+        (15360, False),
+        (16384, False),
+        (16385, True),
+        (16896, True),
+        (20480, True),
+        (28672, True),
+        (28673, False),
+        (32768, False),
+        (32769, False),
+    ],
+)
+def test_tle_topk_safe_geometry(columns, safe):
+    """Eight seg-sort segments overflow the shared merge's way count."""
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
+    )
+    assert mod._tle_topk_safe(columns) is safe
+
+
 @pytest.mark.parametrize(
     "shape",
     (
@@ -456,6 +483,216 @@ def test_qsa_select_paged_decode_strict_sets_int8(shape):
     utils.gems_assert_equal(
         utils.to_reference(res_sorted), utils.to_reference(ref_sorted)
     )
+
+
+@pytest.mark.parametrize("num_blocks", (1, 2, 3))
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.int8))
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_page_tail(num_blocks, dtype):
+    """Interior-page K tile (no mask) must not change the selection.
+
+    ``num_blocks`` of 2-3 keeps the page table on/near the last physical page,
+    so the unmasked interior K tile and the masked last-page path both run;
+    ``num_blocks=1`` disables the unmasked path via the host guard.  Repeated
+    physical pages create exact score ties, so the check is the tie-robust
+    capture ratio rather than exact index-set equality.
+    """
+    args = make_inputs(
+        8,
+        1,
+        4,
+        88,
+        2048,
+        4,
+        dtype,
+        seed=101,
+        min_visible=1024,
+        page_size=192,
+        num_blocks=num_blocks,
+    )
+    qsa_select_paged_decode(*args)
+
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    scores = reference_scores(args)
+    assert_score_capture(block_indices, scores, 512, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.parametrize("num_blocks", (2, 3, 8))
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_small_page_cache(num_blocks):
+    """Caches with fewer pages than one K tile spans stay in bounds.
+
+    page_size=16 with BLOCK_N=128 spans eight pages, so a two-page cache can
+    only take the masked K-tile path.  Repeated physical pages create exact
+    ties, hence the tie-robust capture ratio.
+    """
+    args = make_inputs(
+        8,
+        1,
+        4,
+        128,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=303,
+        min_visible=1024,
+        page_size=16,
+        num_blocks=num_blocks,
+    )
+    qsa_select_paged_decode(*args)
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    assert_score_capture(block_indices, reference_scores(args), 512, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_eight_segment_width():
+    """columns=15360 is eight 2048-wide segments; the shared seg-sort merge
+    drops part of the last way, so this width must ride persistent_topk."""
+    args = make_inputs(
+        8,
+        1,
+        4,
+        80,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=406,
+        min_visible=4096,
+        page_size=192,
+        num_blocks=640,
+    )
+    qsa_select_paged_decode(*args)
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    assert_score_capture(block_indices, reference_scores(args), 512, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_multi_tile_page():
+    """page_size=384 needs two 256-row tiles per page; both stay in bounds."""
+    args = make_inputs(
+        8,
+        1,
+        4,
+        16,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=404,
+        min_visible=1024,
+        page_size=384,
+        num_blocks=64,
+    )
+    qsa_select_paged_decode(*args)
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    assert_score_capture(block_indices, reference_scores(args), 512, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_large_pool_masked_load():
+    """Pools past the fast-path cutoff take the masked 192-row K load."""
+    args = make_inputs(
+        8,
+        1,
+        4,
+        128,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=407,
+        min_visible=1024,
+        page_size=16,
+        num_blocks=8300,  # > _INTERIOR_UNMASKED_MAX_PAGES, ~34 MiB at page 16
+    )
+    qsa_select_paged_decode(*args)
+    block_indices = args[7]
+    assert_structural(block_indices, args[3])
+    assert_score_capture(block_indices, reference_scores(args), 512, min_ratio=1 - 1e-4)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_strided_cache():
+    """A page-major cache view must score the same as the dense layout."""
+    args = make_inputs(
+        8,
+        1,
+        4,
+        16,
+        2048,
+        4,
+        torch.bfloat16,
+        seed=405,
+        min_visible=1024,
+        page_size=192,
+        num_blocks=64,
+    )
+    dense = args[1]
+    strided = dense.permute(1, 0, 2, 3).contiguous().permute(1, 0, 2, 3)
+    assert tuple(strided.shape) == tuple(dense.shape)
+    assert not strided.is_contiguous()
+
+    out_dense = torch.full_like(args[7], -1)
+    out_strided = torch.full_like(args[7], -1)
+    dense_args = list(args)
+    dense_args[1] = dense
+    dense_args[7] = out_dense
+    strided_args = list(args)
+    strided_args[1] = strided
+    strided_args[7] = out_strided
+
+    qsa_select_paged_decode(*dense_args)
+    qsa_select_paged_decode(*strided_args)
+    utils.gems_assert_equal(
+        utils.to_reference(torch.sort(out_dense.long(), dim=1).values),
+        utils.to_reference(torch.sort(out_strided.long(), dim=1).values),
+    )
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_page_split_grid(monkeypatch):
+    """Page lanes may only change the schedule, never the selection.
+
+    With 32 rows the 20-core grid runs 4 page lanes per row while the 40-core
+    grid collapses to one lane; both must return the same indices.
+    """
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_decode"
+    )
+    base = list(
+        make_inputs(
+            32,
+            1,
+            4,
+            88,
+            2048,
+            4,
+            torch.bfloat16,
+            seed=202,
+            min_visible=1024,
+            page_size=192,
+            num_blocks=2712,
+        )
+    )
+    results = []
+    last_args = None
+    for cores in (20, 40):
+        monkeypatch.setattr(mod, "_score_programs", lambda _idx, c=cores: c)
+        args = list(base)
+        args[7] = torch.full_like(base[7], -1)
+        qsa_select_paged_decode(*args)
+        results.append(torch.sort(args[7].long(), dim=1).values.cpu())
+        last_args = args
+
+    utils.gems_assert_equal(
+        utils.to_reference(results[0]), utils.to_reference(results[1])
+    )
+    scores = reference_scores(last_args)
+    assert_score_capture(last_args[7], scores, 512, min_ratio=1 - 1e-4)
 
 
 @pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
@@ -797,5 +1034,38 @@ def test_qsa_select_paged_decode_unsupported_block_topk():
 def test_qsa_select_paged_decode_bad_output_shape():
     args = list(make_inputs(4, 1, 4, 128, 2048, 4, torch.bfloat16, seed=0))
     args[-1] = torch.full((4, 256), -1, dtype=torch.int32, device=device)
+    with pytest.raises(ValueError):
+        qsa_select_paged_decode(*args)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_one_sided_scale():
+    args = list(make_inputs(4, 1, 4, 128, 2048, 4, torch.bfloat16, seed=0))
+    args.append(torch.ones((4, 4), dtype=torch.float16, device=device))
+    with pytest.raises(ValueError):
+        qsa_select_paged_decode(*args)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_head_dim_mismatch():
+    args = list(make_inputs(4, 1, 4, 128, 2048, 4, torch.bfloat16, seed=0))
+    args[1] = args[1][..., :64].contiguous()
+    with pytest.raises(ValueError):
+        qsa_select_paged_decode(*args)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_output_row_stride():
+    args = list(make_inputs(4, 1, 4, 128, 2048, 4, torch.bfloat16, seed=0))
+    wide = torch.full((4, 1024), -1, dtype=torch.int32, device=device)
+    args[7] = wide[:, :512]
+    with pytest.raises(ValueError):
+        qsa_select_paged_decode(*args)
+
+
+@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+def test_qsa_select_paged_decode_cross_device_operand():
+    args = list(make_inputs(4, 1, 4, 128, 2048, 4, torch.bfloat16, seed=0))
+    args[1] = args[1].cpu()
     with pytest.raises(ValueError):
         qsa_select_paged_decode(*args)
