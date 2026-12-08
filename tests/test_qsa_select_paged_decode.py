@@ -1213,7 +1213,7 @@ def _decode_backend_module():
     )
 
 
-@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+@pytest.mark.skipif(not (_HAS_DEVICE and device == "npu"), reason="Ascend NPU required")
 def test_ascend_decode_grouped_workspace_dtype():
     mod = _decode_backend_module()
     dev = torch.empty(1, device=device).device
@@ -1225,7 +1225,7 @@ def test_ascend_decode_grouped_workspace_dtype():
         assert float(ws[0]) == 1 + 1 / 256
 
 
-@pytest.mark.skipif(not _HAS_DEVICE, reason="requires an available accelerator")
+@pytest.mark.skipif(not (_HAS_DEVICE and device == "npu"), reason="Ascend NPU required")
 def test_ascend_decode_scratch_cache_bounded(monkeypatch):
     mod = _decode_backend_module()
     dev = torch.empty(1, device=device).device
@@ -1239,9 +1239,51 @@ def test_ascend_decode_scratch_cache_bounded(monkeypatch):
         stats = mod._scratch_stats()
         assert stats["bytes"] <= budget
         assert stats["entries"] <= 8
+        # Same acquisition order as _run_grouped_score_select, all pinned:
+        # the budget must still hold and the uncached buffers must be usable.
+        ws = mod._get_grouped_ws(dev, 128, 4, 2048, 9)
+        held = {mod._grouped_ws_key(dev, 128, 4, 2048, 9)}
+        props = mod._get_grouped_props(dev, 128, 11, 512, protect=held)
+        held.add(mod._grouped_props_key(dev, 128, 11, 512))
+        got = mod._get_grouped_got(dev, 128, protect=held)
+        held.add(mod._grouped_got_key(dev, 128))
+        starts = mod._get_row_starts(dev, 128, protect=held)
+        assert mod._scratch_stats()["bytes"] <= budget
+        props[0, 0, 0] = 7.0
+        got[0, 0] = 3
+        starts[0] = 1
+        assert float(props[0, 0, 0]) == 7.0
+        assert int(got[0, 0]) == 3 and int(starts[0]) == 1
         # A new batch size in the same 64-row bucket reuses the allocation.
         a = mod._get_grouped_ws(dev, 100, 4, 2048, 9)
         b = mod._get_grouped_ws(dev, 120, 4, 2048, 9)
         assert a.data_ptr() == b.data_ptr()
     finally:
         mod._scratch_reset()
+
+
+@pytest.mark.skipif(
+    not (_HAS_DEVICE and device == "npu" and hasattr(torch, "npu")),
+    reason="Ascend NPU required",
+)
+def test_ascend_decode_two_streams_do_not_share_scratch():
+    if not hasattr(torch.npu, "Stream"):
+        pytest.skip("torch.npu.Stream unavailable")
+    args1 = make_inputs(16, 1, 4, 128, 2048, 4, torch.bfloat16, seed=11)
+    args2 = make_inputs(16, 1, 4, 128, 2048, 4, torch.bfloat16, seed=12)
+    qsa_select_paged_decode(*args1)
+    qsa_select_paged_decode(*args2)
+    torch.npu.synchronize()
+    expected1 = args1[7].clone()
+    expected2 = args2[7].clone()
+    s1, s2 = torch.npu.Stream(), torch.npu.Stream()
+    for _ in range(3):
+        args1[7].fill_(-1)
+        args2[7].fill_(-1)
+        with torch.npu.stream(s1):
+            qsa_select_paged_decode(*args1)
+        with torch.npu.stream(s2):
+            qsa_select_paged_decode(*args2)
+        torch.npu.synchronize()
+        assert torch.equal(args1[7], expected1)
+        assert torch.equal(args2[7], expected2)

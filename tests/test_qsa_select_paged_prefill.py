@@ -1321,3 +1321,27 @@ def test_ascend_prefill_scratch_cache_bounded(monkeypatch):
         assert a.data_ptr() == b.data_ptr()
     finally:
         module._scratch_reset()
+
+
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_two_streams_do_not_share_scratch():
+    if not hasattr(torch.npu, "Stream"):
+        pytest.skip("torch.npu.Stream unavailable")
+    args1, cap1 = ascend_make_inputs((4096,), seed=21)
+    args2, cap2 = ascend_make_inputs((4096,), seed=22)
+    op(*args1)
+    op(*args2)
+    torch.npu.synchronize()
+    expected1 = args1[8].clone()
+    expected2 = args2[8].clone()
+    s1, s2 = torch.npu.Stream(), torch.npu.Stream()
+    for _ in range(3):
+        args1[8].fill_(-1)
+        args2[8].fill_(-1)
+        with torch.npu.stream(s1):
+            op(*args1)
+        with torch.npu.stream(s2):
+            op(*args2)
+        torch.npu.synchronize()
+        assert torch.equal(args1[8], expected1)
+        assert torch.equal(args2[8], expected2)

@@ -203,6 +203,14 @@ def _scratch_rows(rows: int) -> int:
     return max(_SCRATCH_ROW_GRAN, triton.cdiv(rows, _SCRATCH_ROW_GRAN) * _SCRATCH_ROW_GRAN)
 
 
+def _stream_key():
+    """Current device stream, so scratch is never shared across streams."""
+    try:
+        return torch.npu.current_stream()
+    except (AttributeError, RuntimeError):
+        return None
+
+
 def _scratch_stats() -> dict:
     with _SCRATCH_LOCK:
         return {
@@ -219,8 +227,16 @@ def _scratch_reset() -> None:
         _SCRATCH_BYTES = 0
 
 
-def _scratch_take(key, nbytes, factory, protect=()):
+def _scratch_take(key, nbytes, factory, protect=(), stream=None):
+    """LRU scratch, bounded by the budget and isolated per stream.
+
+    Only same-stream entries are evicted: handing a just-freed block to a
+    different stream could overlap a kernel that still reads it.  If nothing
+    can be evicted the buffer is used uncached, so retention never exceeds the
+    budget.
+    """
     global _SCRATCH_BYTES
+    stream = _stream_key() if stream is None else stream
     with _SCRATCH_LOCK:
         item = _SCRATCH.get(key)
         if item is not None:
@@ -229,9 +245,11 @@ def _scratch_take(key, nbytes, factory, protect=()):
         if nbytes > _SCRATCH_BUDGET_BYTES:
             return factory()
         while _SCRATCH_BYTES + nbytes > _SCRATCH_BUDGET_BYTES:
-            victim = next((k for k in _SCRATCH if k not in protect), None)
+            victim = next(
+                (k for k in _SCRATCH if k[0] == stream and k not in protect), None
+            )
             if victim is None:
-                break
+                return factory()
             _, size = _SCRATCH.pop(victim)
             _SCRATCH_BYTES -= size
         buf = factory()
@@ -258,15 +276,21 @@ def _get_logits(rows, width, device, slack):
     if not _LOGITS_CACHE_OK:
         return torch.empty(rows * width + slack, device=device, dtype=torch.float32)
     bucket = 1 << max(0, (rows - 1).bit_length())
-    key = (device, bucket, width)
+    stream = _stream_key()
+    key = (stream, device, bucket, width)
     need = rows * width + slack
     buf = _LOGITS_CACHE.get(key)
     if buf is None or buf.numel() < need:
         size = bucket * width + slack
         if sum(t.numel() for t in _LOGITS_CACHE.values()) + size > _LOGITS_BUDGET:
-            _LOGITS_CACHE.clear()
+            # Trim this stream only; another stream may still be reading its
+            # buffers and the allocator must not reuse them here.
+            for stale in [k for k in _LOGITS_CACHE if k[0] == stream]:
+                del _LOGITS_CACHE[stale]
         buf = torch.empty(size, device=device, dtype=torch.float32)
-        _LOGITS_CACHE[key] = buf
+        held = sum(t.numel() for t in _LOGITS_CACHE.values())
+        if held + size <= _LOGITS_BUDGET:
+            _LOGITS_CACHE[key] = buf
     return buf
 
 
@@ -274,11 +298,14 @@ def _get_topk_workspace(device, rows: int, protect=()) -> torch.Tensor:
     """Cached persistent_topk workspace sized for one radix batch."""
     bucket = _scratch_rows(rows)
     size = max(1024 * 1024, bucket * _TOPK_WS_BYTES_PER_ROW)
+    stream = _stream_key()
 
     def _make():
         return torch.empty((size,), dtype=torch.uint8, device=device)
 
-    return _scratch_take(("topk_ws", device, bucket), size, _make, protect)
+    return _scratch_take(
+        (stream, "topk_ws", device, bucket), size, _make, protect, stream
+    )
 
 
 def _get_row_starts(device, rows, protect=()):
@@ -290,11 +317,14 @@ def _get_row_starts(device, rows, protect=()):
     buffer is cached per row bucket like the decode op does.
     """
     bucket = _scratch_rows(rows)
+    stream = _stream_key()
 
     def _make():
         return torch.zeros((bucket,), dtype=torch.int32, device=device)
 
-    return _scratch_take(("row_starts", device, bucket), bucket * 4, _make, protect)
+    return _scratch_take(
+        (stream, "row_starts", device, bucket), bucket * 4, _make, protect, stream
+    )
 
 
 def _would_group(q, cache, table, width, rows, max_query_len, identity_owners):
