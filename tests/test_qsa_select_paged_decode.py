@@ -1242,6 +1242,8 @@ def test_ascend_decode_scratch_cache_bounded(monkeypatch):
         # Same acquisition order as _run_grouped_score_select, all pinned:
         # the budget must still hold and the uncached buffers must be usable.
         ws = mod._get_grouped_ws(dev, 128, 4, 2048, 9)
+        ws[0] = 5.0
+        assert float(ws[0]) == 5.0
         held = {mod._grouped_ws_key(dev, 128, 4, 2048, 9)}
         props = mod._get_grouped_props(dev, 128, 11, 512, protect=held)
         held.add(mod._grouped_props_key(dev, 128, 11, 512))
@@ -1258,6 +1260,21 @@ def test_ascend_decode_scratch_cache_bounded(monkeypatch):
         a = mod._get_grouped_ws(dev, 100, 4, 2048, 9)
         b = mod._get_grouped_ws(dev, 120, 4, 2048, 9)
         assert a.data_ptr() == b.data_ptr()
+        # Budget exactly one workspace: the pinned sequence must keep the
+        # workspace cached, leave the later buffers uncached, and stay in budget.
+        mod._scratch_reset()
+        exact = 128 * 9 * 4 * 2048 * 4
+        monkeypatch.setattr(mod, "_SCRATCH_BUDGET_BYTES", exact)
+        ws = mod._get_grouped_ws(dev, 128, 4, 2048, 9)
+        held = {mod._grouped_ws_key(dev, 128, 4, 2048, 9)}
+        props = mod._get_grouped_props(dev, 128, 11, 512, protect=held)
+        got = mod._get_grouped_got(dev, 128, protect=held)
+        starts = mod._get_row_starts(dev, 128, protect=held)
+        assert mod._scratch_stats()["bytes"] <= exact
+        assert mod._scratch_stats()["entries"] == 1
+        assert mod._get_grouped_ws(dev, 128, 4, 2048, 9).data_ptr() == ws.data_ptr()
+        props[0, 0, 0] = 2.5
+        assert float(props[0, 0, 0]) == 2.5
     finally:
         mod._scratch_reset()
 
@@ -1266,11 +1283,20 @@ def test_ascend_decode_scratch_cache_bounded(monkeypatch):
     not (_HAS_DEVICE and device == "npu" and hasattr(torch, "npu")),
     reason="Ascend NPU required",
 )
-def test_ascend_decode_two_streams_do_not_share_scratch():
+@pytest.mark.parametrize(
+    "rows,max_pages,grouped",
+    [(16, 128, False), (8, 88, True)],
+    ids=["per-page", "grouped"],
+)
+def test_ascend_decode_two_streams_do_not_share_scratch(rows, max_pages, grouped):
     if not hasattr(torch.npu, "Stream"):
         pytest.skip("torch.npu.Stream unavailable")
-    args1 = make_inputs(16, 1, 4, 128, 2048, 4, torch.bfloat16, seed=11)
-    args2 = make_inputs(16, 1, 4, 128, 2048, 4, torch.bfloat16, seed=12)
+    mod = _decode_backend_module()
+    geometry = mod._grouped_geometry(rows, max_pages * 192, 192, 1, 512, False, True)
+    if grouped and geometry is None:
+        pytest.skip("grouped path unavailable on this build")
+    args1 = make_inputs(rows, 1, 4, max_pages, 2048, 4, torch.bfloat16, seed=11)
+    args2 = make_inputs(rows, 1, 4, max_pages, 2048, 4, torch.bfloat16, seed=12)
     qsa_select_paged_decode(*args1)
     qsa_select_paged_decode(*args2)
     torch.npu.synchronize()
@@ -1278,11 +1304,12 @@ def test_ascend_decode_two_streams_do_not_share_scratch():
     expected2 = args2[7].clone()
     s1, s2 = torch.npu.Stream(), torch.npu.Stream()
     for _ in range(3):
-        args1[7].fill_(-1)
-        args2[7].fill_(-1)
+        # The reset must be ordered on the stream that writes the output.
         with torch.npu.stream(s1):
+            args1[7].fill_(-1)
             qsa_select_paged_decode(*args1)
         with torch.npu.stream(s2):
+            args2[7].fill_(-1)
             qsa_select_paged_decode(*args2)
         torch.npu.synchronize()
         assert torch.equal(args1[7], expected1)
@@ -1328,14 +1355,27 @@ def test_ascend_decode_grouped_fp32_keeps_near_tie_order(monkeypatch, manual_syn
     if not manual_sync:
         # The auto-sync grouped path only starts at 256 rows.
         monkeypatch.setenv("FLAGGEMS_ASCEND_QSA_GROUPED_SYNC", "0")
+    if mod._grouped_geometry(rows, 88 * 192, 192, 1, 512, False, True) is None:
+        pytest.skip("grouped path unavailable on this build")
+    if mod._grouped_manual_sync() != manual_sync:
+        pytest.skip("requested grouped sync mode unavailable")
+    if rows < mod._grouped_min_rows():
+        pytest.skip("row count below the grouped threshold")
+    monkeypatch.setattr(mod, "_GROUPED_WS_DTYPE", torch.float32)
+    mod._scratch_reset()
 
     def fail(*_a, **_k):
         raise AssertionError("grouped path expected, per-page kernel ran")
 
     monkeypatch.setattr(mod, "_qsa_mqa_paged_score_page_kernel", fail)
     args = _tie_grouped_inputs(rows)
-    qsa_select_paged_decode(*args)
-    torch.npu.synchronize()
-    sel = args[7][0]
-    assert (sel >= 0).all() and (sel < 1024).all()
-    assert torch.equal(sel % 2, torch.zeros_like(sel)), "even columns must win in fp32"
+    try:
+        qsa_select_paged_decode(*args)
+        torch.npu.synchronize()
+        expected = torch.arange(0, 1024, 2, dtype=torch.int32, device=args[7].device)
+        for row in range(rows):
+            sel = args[7][row]
+            assert sel.numel() == 512
+            assert torch.equal(sel.sort().values, expected), row
+    finally:
+        mod._scratch_reset()
