@@ -1337,8 +1337,11 @@ def test_ascend_decode_two_streams_do_not_share_scratch(
     torch.npu.synchronize()
     expected1 = args1[7].clone()
     expected2 = args2[7].clone()
+    # Judge the concurrent phase, not the warmup: a compile fallback after
+    # warmup must not be able to satisfy the route assertion.
+    calls.clear()
     s1, s2 = torch.npu.Stream(), torch.npu.Stream()
-    for _ in range(3):
+    for round_index in range(3):
         # The reset must be ordered on the stream that writes the output.
         with torch.npu.stream(s1):
             args1[7].fill_(-1)
@@ -1349,9 +1352,11 @@ def test_ascend_decode_two_streams_do_not_share_scratch(
         torch.npu.synchronize()
         assert torch.equal(args1[7], expected1)
         assert torch.equal(args2[7], expected2)
-    if grouped:
-        assert calls, "grouped case must actually take the grouped route"
-    else:
+        if grouped:
+            assert len(calls) == 2 * (
+                round_index + 1
+            ), "both concurrent grouped calls must take the grouped route"
+    if not grouped:
         assert not calls, "per-page case must not take the grouped route"
 
 
