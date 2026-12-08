@@ -10,6 +10,13 @@
 K tile 的载入有两种写法：**带边界 mask**（安全、每行要一条 mask 比较）和
 **单描述符无 mask**（快）。BLOCK_N=256 时无 mask 会多读 64 行（33%），选哪个
 取决于 K 池会不会被重复读——小池子用无 mask，大池子用带 mask。
+
+> **2026-12-08 更新**：BLOCK_N 改成页宽 192 之后，"多读 64 行"这件事**不存在了**
+> （`BLOCK_N == PAGE_SIZE` → `PAGE_SPAN == 1`，两种写法读的字节完全一样）。
+> 重测（rows=512，四个池子）：int8 无 mask 在 2712/8192/16384/32768 上分别
+> **−7.1%/−6.3%/−6.2%/−5.0%**；bf16 中性（+0.2~0.5%）。
+> 所以门控改成"**int8 在 tile 正好一页时无条件启用**"，大池不再被迫回退；
+> bf16 保留原池上限。
 **2026-12-07 之后 BLOCK_N=192 正好等于页宽，无 mask 不再多读，这个取舍对
 page=192 变成中性**（见 §4 注）。
 
@@ -57,10 +64,14 @@ keys = tl.load(k_ptrs)          # 多读 64/192 = 33% 的字节
 
 ```python
 _INTERIOR_UNMASKED_MAX_PAGES = 8192
+one_page_tile = block_n == page_size             # 正好一页 → 不多读任何字节
 interior_unmasked = (
     k_cache.is_contiguous()                      # 跨页相邻性只对连续 cache 成立
     and tiles_per_page == 1                      # 一页一个 tile 才"内页"概念
-    and k_cache.shape[0] <= _INTERIOR_UNMASKED_MAX_PAGES
+    and (
+        k_cache.shape[0] <= _INTERIOR_UNMASKED_MAX_PAGES   # 老规则：小池
+        or (is_int8 and one_page_tile)                     # int8：一页 tile 时总是更快
+    )
 )
 ```
 
