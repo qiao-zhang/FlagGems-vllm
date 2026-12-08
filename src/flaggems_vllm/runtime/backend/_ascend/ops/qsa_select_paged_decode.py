@@ -72,24 +72,21 @@ from pathlib import Path
 
 import torch
 import triton
+import triton.backends.ascend.compiler as _ascend_compiler
 import triton.language as tl
 import triton.language.extra.cann.libdevice as libdevice
 
 from flaggems_vllm.ops.qsa_select_paged_decode import _MAX_BLOCK_TOPK
 from flaggems_vllm.runtime import torch_device_fn
-
-import triton.backends.ascend.compiler as _ascend_compiler
 from flaggems_vllm.runtime.backend._ascend.ops.persistent_topk import persistent_topk
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
-    SEGSORT_SEG,
+    _SORT_IMPL_BASE,
     _TLE_IMPORT_OK,
-)
-from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
+    SEGSORT_SEG,
     SORT_TMP_MUL,
     _ascend_topk_seg_merge_kernel,
     _ascend_topk_seg_sort_kernel,
     _merge4_exhaust,
-    _SORT_IMPL_BASE,
 )
 
 try:
@@ -293,7 +290,9 @@ _SCRATCH_BYTES = 0
 
 
 def _scratch_rows(rows: int) -> int:
-    return max(_SCRATCH_ROW_GRAN, triton.cdiv(rows, _SCRATCH_ROW_GRAN) * _SCRATCH_ROW_GRAN)
+    return max(
+        _SCRATCH_ROW_GRAN, triton.cdiv(rows, _SCRATCH_ROW_GRAN) * _SCRATCH_ROW_GRAN
+    )
 
 
 def _stream_key():
@@ -414,7 +413,9 @@ def _get_grouped_props(device, rows, slots, topk, protect=()):
     nbytes = bucket * slots * 2 * topk * 4
 
     def _make():
-        return torch.empty((bucket, slots, 2 * topk), dtype=torch.float32, device=device)
+        return torch.empty(
+            (bucket, slots, 2 * topk), dtype=torch.float32, device=device
+        )
 
     return _scratch_take(key, nbytes, _make, protect, stream)
 
