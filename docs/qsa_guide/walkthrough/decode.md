@@ -192,8 +192,9 @@ for c in tl.static_range(0, (TOPK + BLOCK - 1) // BLOCK):
 logits = _get_logits(rows, columns, q.device, slack)
 ```
 
-`_get_logits` 在通用模块里，按 **(2 的幂行桶, columns, slack, device)** 缓存一块 fp32
-（行数每步都在变，按精确行数做 key 会几乎每步重新分配，所以向上取到 2 的幂）：
+`_get_logits` 现在在 Ascend 文件里（通用缓存是 device 级的，跨 stream 会共享），按
+**(stream, 64 行桶, columns, slack, device)** 缓存一块 fp32（行数每步都在变，按精确行数
+做 key 会几乎每步重新分配）：
 
 - 视图大小：`rows * columns * 4` 字节；512 行、16896 列 = **33.0 MiB**（实际分配按行桶，可能略大）；
 - `slack`：给 seg-sort 的尾部读留的余量，通常是一段（2048 列）；没有 slack 时排序会越界；
@@ -202,11 +203,13 @@ logits = _get_logits(rows, columns, q.device, slack)
 ### 5.2 top-k workspace
 
 ```python
-_get_topk_workspace(logits.device, rows)
+_get_topk_workspace(logits.device, rows)   # 64 行桶 + stream key
 ```
 
 persistent_topk 的 radix 路线按 workspace 容量分批，**后续 batch 不会自己加偏移**，
 所以按 `20480 B/行` 一次性分配（512 行 = 10 MiB），保证一次调用只走一个 batch。
+所有 scratch 都带当前 stream 的 key：两个 stream 不会拿到同一块 buffer；淘汰只在本
+stream 内进行，预算用满时返回不缓存的临时 buffer，缓存保留量不会超过 512 MiB。
 注意这个 workspace 只在 fallback 时才用；主路径（seg-sort）用的是另一块 `props`。
 
 ### 5.3 top-k 几何
