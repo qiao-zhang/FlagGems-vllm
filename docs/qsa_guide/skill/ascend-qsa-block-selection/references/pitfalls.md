@@ -23,6 +23,7 @@ capture check) reveal it.
 | B3 | tie-heavy shapes differ from reference | unstable tie-break across sort implementations | compare capture/set, not elementwise; worst seen 0.999992 |
 | B4 | int8 scores wrong sign/magnitude | relu applied after scales (rounding), or k_scale inside the head sum | relu on int32; `qs` per head, `ks` per column |
 | B5 | `relu` costs 3 extra vector ops | `tl.maximum(x, 0.0)` → `maxnumf` | `libdevice.relu` (fixpipe pre_relu) |
+| B6 | near-tie top-k differs from the exact path | bf16 grouped workspace rounds per-head products before the sum | fp32 workspace (default), or declare bf16 approximate |
 
 ## C. Shapes / coordinates
 
@@ -46,6 +47,7 @@ capture check) reveal it.
 | D4 | `torch.zeros` per call | row_starts rebuilt | cache per (device, rows) |
 | D5 | recompiles per shape | shape scalars specialized | `@triton.jit(do_not_specialize=[...])` |
 | D6 | chunk too large | only the logits budget considered | also bound by top-k workspace and dtype |
+| D7 | serving RSS/HBM grows over hours | exact-row workspace caches | bucket rows (64) + byte budget + LRU (done) |
 
 ## E. Compiler / toolchain
 

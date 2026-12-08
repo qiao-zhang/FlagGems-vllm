@@ -95,8 +95,11 @@ for g in tl.static_range(0, GROUPS):
         tl.store(props + (row*SLOTS + g)*2*TOPK, proposals)
 ```
 
-Workspace: `rows × groups × PAD_HEADS × SEG × 2B` = 72 MiB at 512 rows.
-Effects: auto-sync −5% (sort still on the path); manual sync −18%…−22.6%;
+Workspace: `rows × groups × PAD_HEADS × SEG × 4B` = 144 MiB at 512 rows
+(fp32 by default; bf16 is an explicit opt-in that rounds each head's product
+before the head sum and can invert near-ties).
+Effects: auto-sync −5% (sort still on the path); manual sync −18%…−22.6%
+(fp32 workspace costs ~7% at 512 rows vs bf16, paid for exact scores);
 `GSPLIT=2` extends the path down to 8 rows (−6.7%…−17.7%); fused pair/final merge
 −0.4%…−4%. Needs PATCH_V4 for `sort + sync_block + dot`.
 

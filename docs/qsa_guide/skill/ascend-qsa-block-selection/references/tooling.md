@@ -45,6 +45,7 @@ the function) and fall back to the auto-sync form if it fails.
 - `_get_topk_workspace`: `max(1 MiB, rows × 20480 B)`, offset bug in the shared
   radix route means "one batch per call".
 - `_get_row_starts`: all-zero int32 buffer; `torch.zeros` is a launch (~137 us).
+- scratch pools are bucketed by 64 rows and bounded; exact-row keys were a leak.
 - grouped caches: `ws`, `props`, `got`, keyed by (rows, geometry).
 
 ## Profiling / timing
@@ -68,6 +69,8 @@ the function) and fall back to the auto-sync form if it fails.
 | `FLAGGEMS_ASCEND_QSA_TOPK=persistent` | force the persistent top-k fallback |
 | `VLLM_QSA_NO_GROUP=1` | force prefill's per-row kernel |
 | `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB` | chunk budget (default 512) |
+| `FLAGGEMS_QSA_SCRATCH_MB` | scratch cache budget (default 512 MiB, 0 disables) |
+| `FLAGGEMS_QSA_GROUPED_WS` | `fp32` (default) or `bf16` (approximate, half memory) |
 
 Use pairs of these to prove which route a benchmark actually took.
 
