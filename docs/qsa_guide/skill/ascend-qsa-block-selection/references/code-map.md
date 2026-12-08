@@ -77,8 +77,11 @@ Key constants: `_SCORE_UNROLL=4`, `_SCORE_WAVES=2`, `_SCORE_MAX_PROGRAMS=40`,
 
 ## Branches
 
-- `pr/qsa-decode`, `pr/qsa-prefill`: code-only PR branches, both rooted at the
-  same base commit; no docs, no `persistent_topk` changes.
+- `pr/qsa-decode`: code-only PR branch; also carries the corrected
+  `persistent_topk` (byte-identical to the upstream
+  `fix/ascend-persistent-topk-correctness` branch) so the two PRs merge
+  without touching that file twice.
+- `pr/qsa-prefill`: code-only PR branch, no `persistent_topk` changes.
 - `qsa_pad_plus_topk`: full working branch (code + shared top-k + docs).
 
 ## Applying this skill to a new operator

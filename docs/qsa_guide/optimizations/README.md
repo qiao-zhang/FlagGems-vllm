@@ -105,8 +105,10 @@ ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src PATCH_V4=1 \
 
 ## 5. 两条分支与完整工作分支的关系
 
-- `pr/qsa-decode` / `pr/qsa-prefill`：可提交的代码（不含文档，也不含 `persistent_topk` 的改动——
-  那个算子的优化按约定由它的负责人单独提交）。
+- `pr/qsa-decode`：可提交的代码（不含文档），并额外包含 `persistent_topk` 的修复，
+  内容与上游 `fix/ascend-persistent-topk-correctness` 分支逐字节一致，便于和 topk
+  自己的 PR 合入时避免冲突。
+- `pr/qsa-prefill`：可提交的代码（不含文档，也不含 `persistent_topk` 改动）。
 - `qsa_pad_plus_topk`：完整工作分支，包含这两套代码、共享 top-k、以及这套文档。
 - 两个分支的最终代码与工作分支对应部分一致；唯一例外是 prefill 分支里给
   `_fill_visible_indices` 加的 `try/except` 兜底（让 prefill 不依赖 decode 模块）。

@@ -123,7 +123,7 @@ optimizations/*（每篇的"实测"与"边界"） → 10.1 公式 → 10.4 命�
 | 项 | 值 |
 | --- | --- |
 | 工作分支 | `qsa_pad_plus_topk`（代码 + 共享 top-k + 本文档） |
-| PR 分支 | `pr/qsa-decode`、`pr/qsa-prefill`，均以 `248d413` 为根，纯代码 |
+| PR 分支 | `pr/qsa-decode`（含与上游一致的 `persistent_topk` 修复）、`pr/qsa-prefill`（不含），均以 `248d413` 为根，纯代码 |
 | decode 正确性 | 142 passed / 13 skipped |
 | prefill 正确性 | 46 passed / 140 skipped |
 | decode 性能（14 形状） | bf16 **0.986**（另一次 1.008）/ int8 **1.004**（对 CANN；fp32 workspace） |
