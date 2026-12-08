@@ -78,9 +78,8 @@ Key constants: `_SCORE_UNROLL=4`, `_SCORE_WAVES=2`, `_SCORE_MAX_PROGRAMS=40`,
 ## Branches
 
 - `pr/qsa-decode`: code-only PR branch; also carries the corrected
-  `persistent_topk` (byte-identical to the upstream
-  `fix/ascend-persistent-topk-correctness` branch) so the two PRs merge
-  without touching that file twice.
+  `persistent_topk` from the upstream `fix/ascend-persistent-topk-correctness`
+  branch (black-formatted for this repo's lint; logic identical).
 - `pr/qsa-prefill`: code-only PR branch, no `persistent_topk` changes.
 - `qsa_pad_plus_topk`: full working branch (code + shared top-k + docs).
 
