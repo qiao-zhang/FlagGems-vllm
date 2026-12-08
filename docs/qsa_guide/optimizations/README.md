@@ -110,3 +110,21 @@ ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src PATCH_V4=1 \
 - `qsa_pad_plus_topk`：完整工作分支，包含这两套代码、共享 top-k、以及这套文档。
 - 两个分支的最终代码与工作分支对应部分一致；唯一例外是 prefill 分支里给
   `_fill_visible_indices` 加的 `try/except` 兜底（让 prefill 不依赖 decode 模块）。
+
+
+---
+
+## 6. 审查修复记录（在 6 个优化提交之后）
+
+初版分支完成后，代码审查又做了几轮收敛；这些提交不改变 score/top-k 的算法，
+主要是缓存、并发、精度与测试：
+
+| 轮次 | decode 分支 | prefill 分支 | 内容 |
+| --- | --- | --- | --- |
+| 缓存/精度/校验 | `6c01850` | `f6dacc0` | 64 行分桶 + 512 MiB 预算 + LRU；grouped workspace 默认 fp32；日志/注释；prefill scale 同 device 校验 |
+| 并发隔离 | `a7ae6e9` | `32d8204` | scratch key 带 stream、只淘汰同 stream、预算满时返回未缓存 buffer；logits 改为 Ascend 本地、按 stream 缓存；双 stream 测试 |
+| 锁与测试加固 | `8683e75` | `dcd149b` | prefill logits 缓存加锁；双 stream 测试的 fill 顺序；36 MiB 预算分支；near-tie 端到端反例；black/isort/flake8 |
+| 路由断言 | `3b23180`、`aa83063` | — | grouped 双 stream 用例显式 page=192、从实际张量推导几何、并发阶段断言 grouped 调用数 |
+| 注释刷新 | `7ff4eaa` | `4a48aa7` | 实现注释与最终行为对齐（fused merge、GROUPED_SYNC 语义、预算/stream、offset==0 分组限制） |
+
+当前分支 HEAD 以 `git log -1` 为准；优化正文里的“实测”数字仍是各提交当时的同进程 A/B。

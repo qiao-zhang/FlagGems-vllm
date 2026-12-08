@@ -153,7 +153,8 @@ topk 预算： 128 MiB / 20,480 B/行  = 134,217,728 / 20,480 ≈ 6,553 行
 
 `_get_logits(rows, width, device, slack)` 按 `(stream, 2 的幂行桶, width, device)` 缓存这块 fp32；
 `_get_topk_workspace` 与 `_get_row_starts` 则是 64 行桶、按 stream 隔离、受 512 MiB
-总预算约束；
+总预算约束。logits 缓存的“预算判断 + 插入”在 `_LOGITS_LOCK` 内完成，两个 host 线程
+不会同时通过检查把缓存撑破；
 `slack=0` 是因为共享 top-k 自己会 pad。
 
 ---
