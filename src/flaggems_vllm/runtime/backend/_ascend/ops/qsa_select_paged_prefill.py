@@ -219,7 +219,6 @@ try:
 except ValueError:
     _SCRATCH_BUDGET_BYTES = 512 * 1024 * 1024
 _SCRATCH_LOCK = threading.Lock()
-_LOGITS_LOCK = threading.Lock()
 _SCRATCH: "OrderedDict[tuple, tuple]" = OrderedDict()
 _SCRATCH_BYTES = 0
 
@@ -296,6 +295,9 @@ _LOGITS_CACHE: dict = {}
 # change in chunk_rows reuses the buffer instead of re-allocating.
 _LOGITS_BUDGET = 128 * 1024 * 1024  # elements
 _LOGITS_CACHE_OK = os.environ.get("VLLM_QSA_NO_LOGITS_CACHE", "") == ""
+# The budget check and the insertion are one critical section: two host threads
+# on different streams must not both pass the check and overfill the cache.
+_LOGITS_LOCK = threading.Lock()
 
 
 def _get_logits(rows, width, device, slack):
@@ -790,6 +792,8 @@ def _score(
     # can serve _SCORE_GROUP_ROWS rows at once.  Only the page-aligned 4-head
     # kernel has the packed tile; everything else keeps the per-row kernel.
     requests = table.shape[0]
+    # The grouped kernel walks requests from the start of the packed array, so
+    # it can only serve the first chunk; later chunks use the per-row kernel.
     use_group = offset == 0 and _would_group(
         q, cache, table, width, rows, max_query_len, identity_owners
     )
