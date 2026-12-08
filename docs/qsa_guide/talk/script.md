@@ -291,8 +291,8 @@ segsort 路线，3 次发射而不是 4 次。
 
 ## S19 结果（2:30）
 
-最终结果。（指左表）decode 14 个形状，bf16 1.008、int8 0.999；
-prefill 18 个 case，bf16 1.305，含 decode 复用时 1.360，int8 1.449。
+最终结果。（指左表）decode 14 个形状，bf16 0.986、int8 1.004；
+prefill 18 个 case，bf16 1.377（独立分支 1.305），int8 1.457。
 口径都是同进程交替 A/B，kernel 模式，对 CANN 的 lightning indexer。
 
 （指右图）也要看分布：decode 在 128 行以上基本都在 1.0 以上，个别到 1.2；

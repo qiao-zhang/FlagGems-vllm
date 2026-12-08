@@ -134,7 +134,7 @@ if vmax > TOPK:                                   # 组内没人被全选才需�
 1. 每页的**固定开销**（页表读、trans、fixpipe/UB 往返、mask）不随行数变，
    它本来就是大头（`01`）；
 2. `BLOCK_N=256 > PAGE=192` 时每个 dot 有 25% 的死列（改成 192 后这部分消失，
-   prefill 的 18-case 均值因此到 bf16 1.360 / int8 1.418）；
+   prefill 的 18-case 均值因此到 bf16 1.360+（后续完整重跑 1.377）/ int8 1.418+（重跑 1.457））；
 3. 组内 `visible` 取 `vmax`，最宽的行决定了整组的页数，窄的行要陪着多读。
 
 `GROUP_ROWS` 为什么是 16 而不是 32？UB：`q` 4×4 KiB + K 64 KiB + acc 16 KiB +

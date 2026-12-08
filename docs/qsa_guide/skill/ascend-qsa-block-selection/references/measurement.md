@@ -59,8 +59,8 @@ caveat: <pool size, SKU gate, compile patch>
 
 | measurement | value |
 | --- | --- |
-| decode 14-shape mean (bf16/int8) | 1.008 / 0.999 vs CANN (fp32 workspace) |
-| prefill 18-case mean | bf16 1.305 (1.360 with decode reuse) / int8 1.449 |
+| decode 14-shape mean (bf16/int8) | 0.986–1.008 / 0.999–1.004 vs CANN (fp32 workspace) |
+| prefill 18-case mean | bf16 1.377 / int8 1.457 on the working tree; 1.305 / 1.449 without decode reuse |
 | decode score, 512 rows | ~0.95 ms, implied ~1.7 TB/s |
 | int8 epilogue alone | 0.582 → 0.703 |
 | grouped manual sync | −18…−22.6% |

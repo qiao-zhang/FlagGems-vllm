@@ -534,10 +534,10 @@ large_pool / tle_topk_safe_geometry）；benchmark：`benchmark/test_qsa_select_
 
 | | 均值 SpeedUp |
 | --- | ---: |
-| bf16 | 1.008 |
-| int8 | 0.999 |
+| bf16 | **0.986** |
+| int8 | **1.004** |
 
-fp32 grouped workspace 在 512 行上比 bf16 慢约 7%，换来的是逐位精确的分数；bf16 可显式开回（`FLAGGEMS_QSA_GROUPED_WS=bf16`）。
+同一代码的两次完整运行给出 bf16 0.986–1.008、int8 0.999–1.004（跨进程漂移）；fp32 grouped workspace 在 512 行上比 bf16 慢约 7%，换来的是逐位精确的分数；bf16 可显式开回（`FLAGGEMS_QSA_GROUPED_WS=bf16`）。
 完整工作分支的其他改动与这里一致；两分支代码逐文件相同。两个数在共享机器
 ±5% 的漂移内，说明 decode 分支的代码与工作分支等价（逐文件 diff 为空，只有注册表按算子切分）。
 分形状的明细见 `optimizations/decode/*` 各篇引用的 A/B。
