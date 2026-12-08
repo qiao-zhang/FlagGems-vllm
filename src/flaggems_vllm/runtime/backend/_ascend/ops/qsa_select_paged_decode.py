@@ -46,12 +46,13 @@ Wide bf16 batches (rows >= 8 on the hand-synced path; the auto-sync fallback
 starts at 256; columns in the 8-9 group window) instead
 take the grouped path: the cube stores the relu'd dot products of a 10-page
 group into a per-group GM workspace, the vector reduces the heads and runs
-one hardware sort per group, and two <=4-way merge kernels finish.  A
-hand-written cube->vector event per group lets the sort overlap the next
-group's dots (-18~-23% at 512 rows); it needs the bytecode-v4 workaround
-during this kernel's compilation (see docs handbook 10.12) and falls back to
-the auto-sync form on failure.  FLAGGEMS_ASCEND_QSA_GROUPED_SYNC=0 disables
-the grouped path entirely.
+one hardware sort per group, and a fused pair/final merge kernel finishes
+(the two-kernel form is kept as a fallback).  A hand-written cube->vector
+event per group lets the sort overlap the next group's dots (-18~-23% at 512
+rows); it needs the bytecode-v4 workaround during this kernel's compilation
+(see docs/qsa_guide/09) and falls back to the auto-sync form on failure.
+FLAGGEMS_ASCEND_QSA_GROUPED_SYNC=0 disables only the hand-written sync; the
+auto-sync grouped form still runs for rows >= 256.
 Without TLE custom ops everything uses persistent_topk's radix-histogram
 route (~300us/row).  The TLE path serves decode_query_len == 1 only; longer
 speculative queries stay on persistent_topk.  Note that ``persistent_topk``
@@ -277,6 +278,10 @@ _GROUPED_WS_DTYPE = (
     if os.environ.get("FLAGGEMS_QSA_GROUPED_WS", "fp32").lower() == "bf16"
     else torch.float32
 )
+# The budget bounds *retained* scratch, not the memory one call needs: a call
+# can hold several buffers at once (workspace + proposals + ...).  Eviction is
+# same-stream only; when nothing can be evicted the request is served from an
+# uncached temporary, so retention stays under the budget.
 _SCRATCH_ROW_GRAN = 64
 try:
     _SCRATCH_BUDGET_BYTES = max(
@@ -1296,6 +1301,9 @@ def _run_grouped_score_select(
     device = q.device
     manual = _grouped_manual_sync()
     slots_used = groups if manual else 1
+    # Pin everything this call acquires: the pool may evict to satisfy the
+    # budget, and dropping a slot from the cache while this launch still uses
+    # it would break the next acquisition.
     held = set()
     workspace = _get_grouped_ws(device, rows, pad_heads, seg, slots_used, protect=held)
     held.add(_grouped_ws_key(device, rows, pad_heads, seg, slots_used))
