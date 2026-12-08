@@ -204,8 +204,15 @@ _GROUPED_MIN_GROUPS = 8
 _GROUPED_MAX_GROUPS = 9
 _GROUPED_TOPK = 512
 # Score-kernel knob for the grouped path (swept separately from the per-page
-# kernel: the group loop changes what the compiler can overlap).
-_GROUPED_UNROLL = 4
+# kernel: the group loop changes what the compiler can overlap).  Re-swept
+# after the compile window stopped leaving TRITON_ALL_BLOCKS_PARALLEL set: the
+# backend now pipelines the group loop itself, and the deep unroll that used to
+# compensate for the lost pipeline only bloats the body.  Interleaved A/B of
+# the whole op vs CANN (3 rounds, 910B4): unroll 2/3/4 at rows 32 = 0.786/
+# 0.791/0.729, 64 = 0.858/0.860/0.829, 128 = 0.892/0.885/0.840, 256 = 0.981/
+# 0.969/0.932, 320 = 0.970/0.965/0.931, 512 = 0.956/0.955/0.917.  Two wins or
+# ties everywhere (3 is within noise below 80 rows), so it replaces 4.
+_GROUPED_UNROLL = 2
 _GROUPED_NUM_STAGES = 1
 _GROUPED_MULTIBUFFER = False
 # Extra backend compile options for the grouped kernel (empty = defaults).
