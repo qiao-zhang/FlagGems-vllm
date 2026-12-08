@@ -403,9 +403,9 @@ def test_qsa_select_paged_decode_grouped_eight_groups(monkeypatch):
 def test_qsa_select_paged_decode_grouped_three_lanes(monkeypatch):
     """Small grouped batches can use three group lanes when they fill a wave.
 
-    rows=24 gives 72 tasks / 4 waves (90%) vs 48 / 3 (80%), so the host helper
-    picks three; rows=64 stays at two.  Run the 24-row shape through the
-    grouped path and check the selection.
+    After BLOCK_N=192 the three-lane band is 48..79 rows (64 measured -6% vs
+    two); rows=32 stays at two.  Run a 64-row shape through the grouped path
+    and check the selection.
     """
     import importlib
 
@@ -414,12 +414,12 @@ def test_qsa_select_paged_decode_grouped_three_lanes(monkeypatch):
     )
     if not mod._GROUPED_ENABLED:
         pytest.skip("TLE custom ops unavailable in this build")
-    assert mod._grouped_gsplit(24, 20) == 3
-    assert mod._grouped_gsplit(64, 20) == 2
+    assert mod._grouped_gsplit(64, 20) == 3
+    assert mod._grouped_gsplit(32, 20) == 2
     token_topk, compress_ratio = 2048, 4
     block_topk = token_topk // compress_ratio
     args = make_inputs(
-        24,
+        64,
         1,
         4,
         88,
