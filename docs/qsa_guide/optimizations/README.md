@@ -1,0 +1,95 @@
+# QSA 优化点详解（decode / prefill 分册）
+
+`docs/qsa_guide/00`–`10` 讲的是**这套算子为什么长这样**：硬件怎么算账、形状上有哪些浪费、
+两条流水线（page 流水、grouped 融合）怎么排。这一套 `optimizations/` 是它的**施工记录**：
+把两个 PR 分支里的每一个性能提交拆开，配上改动前后的真实代码、当时的 A/B 数据和边界条件，
+目标是让第一次接手的人能回答三个问题：
+
+1. 这段代码改之前是什么样？为什么慢？
+2. 改之后为什么快？快的那个"账"怎么算？
+3. 有哪些前提和坑？换个形状/换块卡还成立吗？
+
+> 阅读建议：先读 `00`–`06` 建立模型，再按需翻对应优化点。每篇都能独立看，但会大量引用
+> `02`/`03`/`04`/`06` 章的结论。
+
+---
+
+## 1. 两条分支、每个优化点对应哪次提交
+
+两个分支都从 `248d413` 出发，互不依赖（prefill 分支对 decode 模块的依赖用 `try/except`
+做了保护，见 `prefill/06`）。
+
+### decode 分支 `pr/qsa-decode`
+
+| # | 文档 | 分支提交 | 主题 |
+| --- | --- | --- | --- |
+| 0 | — | `c69d588` | 基线实现（未优化，PR 的第一个提交） |
+| 1 | [decode/01](decode/01_k_load_and_page_lanes.md) | `0f4c9b4` | 页内 K 去 mask、宽 batch 分页 lane、便宜 epilogue |
+| 2 | [decode/02](decode/02_dot_m_and_pipeline.md) | `5edcaa2` | dot 的 M 收到真实 head 数、页循环重调、lane=2 |
+| 3 | [decode/03](decode/03_int8_lanes_segsort.md) | `a02d439` | int8 也走无 mask 载入、int8 单 lane、宽 batch 直连 segsort |
+| 4 | [decode/04](decode/04_grouped_score_select.md) | `dcf4f33` | grouped：把 top-k 藏进打分（手工同步 + 融合归并） |
+| 5 | [decode/05](decode/05_small_batch_group_lanes.md) | `645f05f` | 小 batch 的组 lane、8 组归并 bug、阈值下探到 8 行 |
+| 6 | [decode/06](decode/06_page192_and_int8_unmasked.md) | `3dc6ff8` | 页宽 192 做 tile、int8 重调、大 pool 的 int8 无 mask |
+
+### prefill 分支 `pr/qsa-prefill`
+
+| # | 文档 | 分支提交 | 主题 |
+| --- | --- | --- | --- |
+| 0 | — | `8de511a` | 基线实现（未优化） |
+| 1 | [prefill/01](prefill/01_chunk_packing_blockptr.md) | `96b102a` | chunk 预算、16 行打包、block_ptr、unroll/两波 |
+| 2 | [prefill/02](prefill/02_topk_workspace_and_skips.md) | `0213b3b` | top-k workspace/行基址修复、跳过 owners 与全选行 |
+| 3 | [prefill/03](prefill/03_dot_m_narrow.md) | `d4352af` | prefill dot 的 M 收到真实 head 数 |
+| 4 | [prefill/04](prefill/04_segsort_route.md) | `9349ab8` | 宽 chunk 直连共享 segsort（3 次发射） |
+| 5 | [prefill/05](prefill/05_page192.md) | `1504405` | 页宽 192 做 tile |
+| 6 | [prefill/06](prefill/06_reuse_decode_grouped.md) | `6c893b6` | dql=1 宽 bf16 复用 decode 的 grouped 路径 |
+
+`#0` 是"优化前"的对照基线：想看某个优化到底加了什么，直接
+`git diff <上一个提交> <当前提交>` 即可，文档里引用的就是这些 hunk。
+
+---
+
+## 2. 每篇的结构
+
+- **一句话结论**：这个改动赚的是什么（延迟、字节、发射次数、critical path）。
+- **先补概念**：把用到的术语（页、work item、lane、M/N/K、UB、fixpipe）讲清楚再进代码。
+- **改动前 / 改动后**：真实代码，尽量保留原注释；`...` 表示省略。
+- **为什么快**：能把收益算成字节数、MAC 数、发射次数或流水图的地方都给账。
+- **实测**：只引用**同进程交替 A/B** 的数字，并标明形状；跨进程数字只用于趋势。
+- **边界与坑**：什么形状不成立、换 SKU 要注意什么、当时的错误结论是怎么来的。
+- **自己验证**：对应的测试名与 benchmark 命令。
+
+---
+
+## 3. 怎么跑
+
+```bash
+cd /workspace/FlagGems-vllm
+
+# 正确性（PATCH_V4 包装器负责给 sync_block 打字节码补丁）
+PATCH_V4=1 ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src \
+  python docs/qsa_guide/assets/run_with_bytecode_patch.py /tmp/opencode/run_pytest_patch.py \
+  -q tests/test_qsa_select_paged_decode.py
+PATCH_V4=1 ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src \
+  python docs/qsa_guide/assets/run_with_bytecode_patch.py /tmp/opencode/run_pytest_patch.py \
+  -q tests/test_qsa_select_paged_prefill.py
+
+# 对 CANN lightning indexer 的端到端 A/B（kernel 模式）
+# 本机脚本在 /tmp/opencode/bench_decode_vs_cann_*.py、bench_prefill_vs_cann.py；
+# 仓库内的等价入口是 benchmark/test_qsa_select_paged_decode.py /
+# benchmark/test_qsa_select_paged_prefill.py，以及 benchmark/qsa_cann_ascend_baseline.py。
+ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src PATCH_V4=1 \
+  python docs/qsa_guide/assets/run_with_bytecode_patch.py /tmp/opencode/bench_prefill_vs_cann.py
+```
+
+口径：所有"−x%"都是**同一进程内交替调用**两个版本的比值（`do_bench_npu` 取 3 次中位数）；
+共享机器跨进程漂移有 ±5–12%，所以不要把不同时间跑的两个绝对值直接相除。
+
+---
+
+## 4. 两条分支与完整工作分支的关系
+
+- `pr/qsa-decode` / `pr/qsa-prefill`：可提交的代码（不含文档，也不含 `persistent_topk` 的改动——
+  那个算子的优化按约定由它的负责人单独提交）。
+- `qsa_pad_plus_topk`：完整工作分支，包含这两套代码、共享 top-k、以及这套文档。
+- 两个分支的最终代码与工作分支对应部分一致；唯一例外是 prefill 分支里给
+  `_fill_visible_indices` 加的 `try/except` 兜底（让 prefill 不依赖 decode 模块）。
