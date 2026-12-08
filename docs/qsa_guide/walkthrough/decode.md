@@ -88,6 +88,24 @@ runtime.replace_customized_ops(globals())   # 用后端实现覆盖同名符号
 
 ---
 
+## 2.5 编译窗口：`_pipelined_compile()`
+
+Ascend 实现里所有 kernel 的编译/发射都包在
+
+```python
+with torch_device_fn.device(q.device), _pipelined_compile():
+```
+
+里。它只做一件事：在自己的窗口内 `pop` 掉 `TRITON_ALL_BLOCKS_PARALLEL`，退出时恢复。
+
+为什么需要：`flag_gems` 在 import 时把这个变量置 1，Ascend 后端在该模式下"所有 block
+并行调度"、放弃多级流水；而第 6 节的页循环正靠流水把"下一页 K 的 DMA"和"当前页的 dot"
+叠起来。变量是否还留着取决于**进程的 import 顺序**（`deep_gemm_fp8_o_proj` 会在模块级
+顺手 pop 一次），所以换一个 base 就可能从 329 µs 变 384 µs。把窗口收窄到我们自己，
+行为就与 import 顺序无关，也不影响其它算子（`09.10`、`optimizations/decode/07`）。
+
+---
+
 ## 3. 执行逻辑 A：host 校验与形状推导
 
 ### 3.1 校验（按代码顺序）

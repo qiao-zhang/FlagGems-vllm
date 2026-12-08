@@ -71,8 +71,29 @@ the function) and fall back to the auto-sync form if it fails.
 | `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB` | chunk budget (default 512) |
 | `FLAGGEMS_QSA_SCRATCH_MB` | scratch cache budget (default 512 MiB, 0 disables) |
 | `FLAGGEMS_QSA_GROUPED_WS` | `fp32` (default) or `bf16` (approximate, half memory) |
+| `TRITON_ALL_BLOCKS_PARALLEL` | **not ours, but it decides our speed** (below) |
 
 Use pairs of these to prove which route a benchmark actually took.
+
+### `TRITON_ALL_BLOCKS_PARALLEL` is a process-global trap
+
+`flag_gems` exports `TRITON_ALL_BLOCKS_PARALLEL=1` at import; the Ascend backend
+then schedules every block in parallel and drops multi-stage pipelining, which
+costs the QSA page/group loops ~13%. Whether it is still set when *your* kernel
+compiles depends on import order: `deep_gemm_fp8_o_proj` clears it with a
+module-level `os.environ.pop(...)`, so any tree that imports its Ascend ops
+before `flag_gems` finishes importing silently keeps `=1`.
+
+Always print it right before benchmarking on a new base:
+
+```python
+import flaggems_vllm, os
+print(os.environ.get("TRITON_ALL_BLOCKS_PARALLEL"))   # None/"0" = pipelined
+```
+
+Fix: scope a `pop`/restore around your own compile+launch window (see
+`_pipelined_compile()` in the decode op and `docs/qsa_guide/09.10`). Never rely
+on someone else's module-level pop, and never pop once at import time.
 
 ## Test harness conventions in FlagGems-vllm
 

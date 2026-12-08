@@ -14,9 +14,9 @@
 docs/qsa_guide/
 ├── ROADMAP.md                ← 本页
 ├── 00 … 10                   ← 概念篇：从硬件成本模型到工具链
-├── optimizations/            ← 施工记录：每个性能提交一篇（decode 6 + prefill 6）
+├── optimizations/            ← 施工记录：每个性能提交一篇（decode 7 + prefill 6）
 │   ├── README.md             ← 提交 ↔ 文档 ↔ 分支 对照表
-│   ├── decode/01 … 06
+│   ├── decode/01 … 07
 │   └── prefill/01 … 06
 ├── walkthrough/              ← 代码导读：顺着一次调用通读
 │   ├── shapes_and_layouts.md ← 坐标/步长/分块/等价性（共同底座）
@@ -28,12 +28,12 @@ docs/qsa_guide/
 └── assets/                   ← 复现脚本（PATCH_V4 runner、dot+TLE 复现、fixpipe 探测）
 ```
 
-规模：**约 6,700 行 / 39 个文件**（36 篇 Markdown + 3 个复现脚本）。
+规模：**约 7,600 行 / 42 个文件**（39 篇 Markdown + 3 个复现脚本）。
 
 | 层 | 文件数 | 行数 | 读它是为了 |
 | --- | ---: | ---: | --- |
 | 概念篇 `00`–`10` | 11 | 2,098 | 建立硬件、成本、形状、流水、选择算法的模型 |
-| 优化记录 `optimizations/` | 13 | 1,892 | 看每一刀改动前后的代码、实测、边界 |
+| 优化记录 `optimizations/` | 14 | 约 2,050 | 看每一刀改动前后的代码、实测、边界 |
 | 代码导读 `walkthrough/` | 3 | 1,480 | 跟着一次调用把两个算子从头读到尾 |
 | 技能包 `skill/` | 8 | 1,021 | 下次做同类算子时直接复用的 playbook 与坑表 |
 | 分享 `talk/` | 2 | 约 300 | 45 分钟分享：交给 agent 生成 PPT + 配套口播稿 |
@@ -100,7 +100,7 @@ optimizations/*（每篇的"实测"与"边界"） → 10.1 公式 → 10.4 命�
 | 16 行打包 | `06` | `prefill/01` | `_paged_score_group_910b` |
 | chunk 与 workspace | `06` | `prefill/01`、`prefill/02` | `chunk_rows`、`_get_*_workspace` |
 | 形状 / 步长 / 等价性 | `02`、`10.6` | 每篇的就地复习框 | `shapes_and_layouts.md` |
-| 工具链与复现 | `09`、`10.4` | `skill/.../tooling.md` | `assets/run_with_bytecode_patch.py` |
+| 工具链与复现 | `09`、`09.10`、`10.4` | `decode/07`、`skill/.../tooling.md` | `assets/run_with_bytecode_patch.py`、`_pipelined_compile` |
 
 ---
 
@@ -109,7 +109,8 @@ optimizations/*（每篇的"实测"与"边界"） → 10.1 公式 → 10.4 命�
 `optimizations/` 与提交一一对应（`optimizations/README.md` 有完整表）：
 
 - **decode**：`01` 无 mask/页 lane/epilogue → `02` M 与流水 → `03` int8 与宽 batch segsort →
-  `04` grouped → `05` 组 lane 与 8 组修复 → `06` 192 tile/重调/大 pool。
+  `04` grouped → `05` 组 lane 与 8 组修复 → `06` 192 tile/重调/大 pool →
+  `07` 把 `TRITON_ALL_BLOCKS_PARALLEL` 从编译窗口里摘掉。
 - **prefill**：`01` chunk/打包/block_ptr → `02` workspace 与跳过 → `03` M 收窄 →
   `04` 直连 segsort → `05` 192 tile → `06` 复用 decode。
 
@@ -124,13 +125,17 @@ optimizations/*（每篇的"实测"与"边界"） → 10.1 公式 → 10.4 命�
 | --- | --- |
 | 工作分支 | `qsa_pad_plus_topk`（代码 + 共享 top-k + 本文档） |
 | PR 分支 | `pr/qsa-decode`（含与上游一致的 `persistent_topk` 修复）、`pr/qsa-prefill`（不含），均以 `248d413` 为根，纯代码 |
-| decode 正确性 | 142 passed / 13 skipped |
+| decode 正确性 | 三个 Ascend 测试文件合计 **202 passed / 153 skipped**（decode 单文件 148/13） |
 | prefill 正确性 | 46 passed / 140 skipped |
-| decode 性能（14 形状） | bf16 **0.986**（另一次 1.008）/ int8 **1.004**（对 CANN；fp32 workspace） |
+| decode 性能（14 形状，`248d413` 为根） | bf16 **0.986**（另一次 1.008）/ int8 **1.004**（对 CANN；fp32 workspace） |
+| decode 性能（合入 PR #1027 新 base） | 14 形状 bf16 **0.982** / int8 **0.965**，合计 28 case **0.974**（同进程交替 A/B、3 轮中位数；修复 `TRITON_ALL_BLOCKS_PARALLEL` 之前 int8 仅 0.904） |
 | prefill 性能（18 case） | 工作分支 bf16 **1.377** / int8 **1.457**；独立分支 1.305 / 1.449 |
-| 已知差异 | prefill 分支不含 decode 模块，dql=1 宽 bf16 走回退（0.83–0.89） |
+| 已知差异 | prefill 分支不含 decode 模块，dql=1 宽 bf16 走回退（0.83–0.89）；新 base 上的 int8 融合选择被 bishengir 挡住（`07 §7.11`），int8 仍是 page+segsort |
 
-最近一次完整跑分的分布（对 CANN，kernel 模式；decode int8 因单点抖动补跑一次）：
+最近一次完整跑分的分布（对 CANN，kernel 模式；decode int8 因单点抖动补跑一次）。
+合入 PR #1027 新 base 的那份补丁另行跑过一组（同进程交替 A/B、3 轮）：bf16
+均值 0.982 / 最小 0.815 / 中位 0.933，int8 均值 0.965 / 最小 0.752 / 中位 0.831，
+28 case 合计均值 **0.974**、中位 0.894：
 
 | 组 | n | 均值 | 最小 | 最大 | 中位 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -186,6 +191,8 @@ git checkout <commit> -- docs/qsa_guide
 | 16 行打包为什么不会串请求？ | `06`、`walkthrough/prefill` §8 |
 | 某个提交改了什么？ | `optimizations/README.md` 的对照表 |
 | 报错 `Unknown PIPE!` / vector core 异常 | `09`、`skill/.../tooling.md`、`pitfalls.md` |
+| 换 base 之后同一份代码变慢 | `09.10`、`optimizations/decode/07` |
+| int8 为什么不做融合选择 | `07 §7.11`、`08 §8.5` |
 | 怎么复现一次 A/B？ | `10.4`、`walkthrough` 各篇末尾 |
 | 下次做同类算子怎么开始？ | `skill/ascend-qsa-block-selection/SKILL.md` |
 | 要做一次 45 分钟分享 | `talk/ppt_brief.md` + `talk/script.md` |

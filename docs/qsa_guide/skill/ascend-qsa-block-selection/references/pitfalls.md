@@ -59,6 +59,9 @@ capture check) reveal it.
 | E4 | device wedged after a crash | pending context | wait/reset (`npu-smi info`, new process with `ASCEND_RT_VISIBLE_DEVICES`) |
 | E5 | UB overflow at compile | q+K+acc+tmp > 192 KiB | 16 rows not 32; 192 tile not 256 |
 | E6 | TensorView gather fails | non-pow2 N, cbuf/ub target | cannot feed dot; do not build on it |
+| E7 | same code, new base, **~13% slower** | `TRITON_ALL_BLOCKS_PARALLEL=1` left set by import order → no pipeline | scope a pop/restore around your compile window (`tooling.md`) |
+| E8 | compile never finishes (10–40 min, 100% CPU) | int8 dot / odd epilogue + `sort_1d_pack` in one kernel | not fixable from Triton on this bishengir; keep the two-kernel route |
+| E9 | every compile suddenly slow | orphaned `bishengir-compile` from a killed run | `ps -eo pid,etime,pcpu,args \| grep bishengir`, kill it |
 
 ## F. Measurement
 
