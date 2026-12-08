@@ -151,7 +151,9 @@ topk 预算： 128 MiB / 20,480 B/行  = 134,217,728 / 20,480 ≈ 6,553 行
 一个 chunk 的 logits 是 `[count, width]`，行 stride = width；每个 chunk 的行偏移是 `first`，
 `block_indices[first:first+count]` 与它一一对应。
 
-`_get_logits(rows, width, device, slack)` 按 `(2 的幂行桶, width, slack, device)` 缓存这块 fp32；
+`_get_logits(rows, width, device, slack)` 按 `(stream, 2 的幂行桶, width, device)` 缓存这块 fp32；
+`_get_topk_workspace` 与 `_get_row_starts` 则是 64 行桶、按 stream 隔离、受 512 MiB
+总预算约束；
 `slack=0` 是因为共享 top-k 自己会 pad。
 
 ---
