@@ -61,7 +61,6 @@ that set (the generic contract allows 1..4096) must be served by the TLE path
 or it raises inside the shared op; production configs use 512/2048.
 """
 
-import contextlib
 import logging
 import os
 import subprocess
@@ -99,28 +98,6 @@ except ModuleNotFoundError:  # stock Triton: the grouped path stays off
     al = None
 
 logger = logging.getLogger(__name__)
-
-
-@contextlib.contextmanager
-def _pipelined_compile():
-    """Compile our kernels without Ascend's ``TRITON_ALL_BLOCKS_PARALLEL``.
-
-    ``flag_gems`` exports ``TRITON_ALL_BLOCKS_PARALLEL=1`` on import.  With that
-    knob the Ascend backend schedules every block in parallel and gives up the
-    multi-stage pipeline these loops rely on: measured on the production decode
-    shape (rows=128, columns=16896, bf16) the op goes 336 us -> 380 us (-13%)
-    purely from the environment a newer base commit happens to leave set.  Other
-    Ascend ops already disable it around their own compilation
-    (``deep_gemm_fp8_o_proj``, ``silu_and_mul_with_clamp``); scope it to this
-    operator's compiles, then restore, so no other operator is affected.
-    """
-    previous = os.environ.pop("TRITON_ALL_BLOCKS_PARALLEL", None)
-    try:
-        yield
-    finally:
-        if previous is not None:
-            os.environ["TRITON_ALL_BLOCKS_PARALLEL"] = previous
-
 
 # Ascend supports bf16 (page-aligned compressed cache) and int8 (with
 # dequant scales); fp8 cast kernels are missing on torch_npu for 910B.
@@ -1613,7 +1590,7 @@ def qsa_select_paged_decode(
             f"head_dim={head_dim}; the Ascend score kernel supports "
             f"heads<=16 and pow2 head_dim"
         )
-    with torch_device_fn.device(q.device), _pipelined_compile():
+    with torch_device_fn.device(q.device):
         if columns <= block_topk:
             # Every visible column is selected: the answer is [0, visible) plus
             # -1 padding, independent of the scores.  Skip logits, scoring and
