@@ -280,11 +280,10 @@ Fuller list: `references/pitfalls.md`.
   dispatch/allocations) answer different questions; state which one.
 - Compile cost is real: first call per shape/dtype recompiles; do not switch
   worktrees/branches while a benchmark is running (Triton source hash).
-- **Diff the environment before blaming the code**: `flag_gems` exports
-  `TRITON_ALL_BLOCKS_PARALLEL=1`, which drops multi-stage pipelining and costs
-  ~13%. Whether it is still set at your kernel's compile depends on import
-  order. Print it, then scope a pop/restore around your own compile window
-  (`references/tooling.md`).
+- **Diff the environment before blaming the code**: `flag_gems < v5.5.0.dev1`
+  exports `TRITON_ALL_BLOCKS_PARALLEL=1` (fixed upstream in `f383bce35c`),
+  which drops multi-stage pipelining and costs ~13%; whether it is still set
+  depends on import order. Print it first (`references/tooling.md`).
 
 ---
 

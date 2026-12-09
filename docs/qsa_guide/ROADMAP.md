@@ -100,7 +100,7 @@ optimizations/*（每篇的"实测"与"边界"） → 10.1 公式 → 10.4 命�
 | 16 行打包 | `06` | `prefill/01` | `_paged_score_group_910b` |
 | chunk 与 workspace | `06` | `prefill/01`、`prefill/02` | `chunk_rows`、`_get_*_workspace` |
 | 形状 / 步长 / 等价性 | `02`、`10.6` | 每篇的就地复习框 | `shapes_and_layouts.md` |
-| 工具链与复现 | `09`、`09.10`、`10.4` | `decode/07`、`skill/.../tooling.md` | `assets/run_with_bytecode_patch.py`、`_pipelined_compile` |
+| 工具链与复现 | `09`、`09.10`、`10.4` | `decode/07`、`skill/.../tooling.md` | `assets/run_with_bytecode_patch.py` |
 
 ---
 
@@ -110,7 +110,7 @@ optimizations/*（每篇的"实测"与"边界"） → 10.1 公式 → 10.4 命�
 
 - **decode**：`01` 无 mask/页 lane/epilogue → `02` M 与流水 → `03` int8 与宽 batch segsort →
   `04` grouped → `05` 组 lane 与 8 组修复 → `06` 192 tile/重调/大 pool →
-  `07` 把 `TRITON_ALL_BLOCKS_PARALLEL` 从编译窗口里摘掉。
+  `07` grouped 页循环 unroll 4 → 2。
 - **prefill**：`01` chunk/打包/block_ptr → `02` workspace 与跳过 → `03` M 收窄 →
   `04` 直连 segsort → `05` 192 tile → `06` 复用 decode。
 
@@ -125,17 +125,19 @@ optimizations/*（每篇的"实测"与"边界"） → 10.1 公式 → 10.4 命�
 | --- | --- |
 | 工作分支 | `qsa_pad_plus_topk`（代码 + 共享 top-k + 本文档） |
 | PR 分支 | `pr/qsa-decode`（含与上游一致的 `persistent_topk` 修复）、`pr/qsa-prefill`（不含），均以 `248d413` 为根，纯代码 |
-| decode 正确性 | 三个 Ascend 测试文件合计 **202 passed / 153 skipped**（decode 单文件 148/13） |
-| prefill 正确性 | 46 passed / 140 skipped |
-| decode 性能（14 形状，`248d413` 为根） | bf16 **1.014–1.024** / int8 **0.975**，28 case 合计 **1.000** 左右、中位 0.905（同进程交替 A/B、3 轮；旧 unroll=4 时 bf16 0.988） |
-| decode 性能（合入 PR #1027 新 base） | 14 形状 bf16 **1.006–1.017** / int8 **0.965–0.978**，合计 28 case **0.99** 左右、中位 0.90（同进程交替 A/B、3 轮中位数；修复 `TRITON_ALL_BLOCKS_PARALLEL` 之前 int8 仅 0.904） |
+| 运行环境 | torch 2.10.0+cpu / torch_npu 2.10.0.post7 / flagtree 0.7.2a1+ascend3.5 / **flag_gems 5.5.0rc1+ga39730e2b**（源码可编辑安装）/ CANN 9.2.1 |
+| decode 正确性 | 三个 Ascend 测试文件合计 **202 passed / 153 skipped**（decode 单文件 148/13；flag_gems 5.5 上复跑仍 148/13，合入树 153/13） |
+| prefill 正确性 | **49 passed / 140 skipped**（flag_gems 5.5 上复跑） |
+| decode 性能（14 形状，`248d413` 为根） | bf16 **1.002–1.024** / int8 **0.965–0.975**，28 case 合计均值 0.98–1.00（flag_gems 5.5，同进程交替 A/B、3 轮；旧 unroll=4 时 bf16 0.988） |
+| decode 性能（合入 PR #1027 新 base） | flag_gems 5.5：bf16 **1.017** / int8 **0.964**（28 case 0.991、中位 0.915）；flag_gems 5.0.2（泄漏环境变量）：bf16 0.964 / int8 **0.904** |
 | prefill 性能（18 case） | 工作分支 bf16 **1.377** / int8 **1.457**；独立分支 1.305 / 1.449 |
-| 已知差异 | prefill 分支不含 decode 模块，dql=1 宽 bf16 走回退（0.83–0.89）；新 base 上的 int8 融合选择被 bishengir 挡住（`07 §7.11`），int8 仍是 page+segsort |
+| 已知差异 | prefill 分支不含 decode 模块，dql=1 宽 bf16 走回退（0.83–0.89）；新 base 上的 int8 融合选择被 bishengir 挡住（`07 §7.11`），int8 仍是 page+segsort；环境需 `flag_gems ≥ 5.5.0.dev1`（见 `09.10`） |
 
 最近一次完整跑分的分布（对 CANN，kernel 模式；decode int8 因单点抖动补跑一次）。
-合入 PR #1027 新 base 的那份补丁另行跑过一组（同进程交替 A/B、3 轮）：bf16
-均值 1.006 / 最小 0.759 / 中位 0.980，int8 均值 0.965 / 最小 0.752 / 中位 0.831，
-28 case 合计均值 **0.986**、中位 0.902（32 行这类小形状轮间抖动可达 ±8%，看均值/中位）：
+合入 PR #1027 新 base 的那份补丁另行跑过两组（同进程交替 A/B、3 轮）。换用
+`flag_gems 5.5.0rc1`（`f383bce35c` 之后）时：bf16 均值 **1.017** / 中位 0.966，
+int8 均值 **0.964** / 中位 0.832，28 case 合计 **0.991**、中位 0.915；同一棵树配
+`flag_gems 5.0.2` 是 0.964 / 0.904。32 行这类小形状轮间抖动可达 ±8%，看均值/中位：
 
 | 组 | n | 均值 | 最小 | 最大 | 中位 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -191,7 +193,7 @@ git checkout <commit> -- docs/qsa_guide
 | 16 行打包为什么不会串请求？ | `06`、`walkthrough/prefill` §8 |
 | 某个提交改了什么？ | `optimizations/README.md` 的对照表 |
 | 报错 `Unknown PIPE!` / vector core 异常 | `09`、`skill/.../tooling.md`、`pitfalls.md` |
-| 换 base 之后同一份代码变慢 | `09.10`、`optimizations/decode/07` |
+| 换 base 之后同一份代码变慢 | `09.10`（上游 `f383bce35c`，`flag_gems ≥ 5.5.0.dev1`） |
 | int8 为什么不做融合选择 | `07 §7.11`、`08 §8.5` |
 | 怎么复现一次 A/B？ | `10.4`、`walkthrough` 各篇末尾 |
 | 下次做同类算子怎么开始？ | `skill/ascend-qsa-block-selection/SKILL.md` |

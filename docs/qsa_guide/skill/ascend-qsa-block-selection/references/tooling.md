@@ -91,14 +91,18 @@ import flaggems_vllm, os
 print(os.environ.get("TRITON_ALL_BLOCKS_PARALLEL"))   # None/"0" = pipelined
 ```
 
-Fix: scope a `pop`/restore around your own compile+launch window (see
-`_pipelined_compile()` in the decode op and `docs/qsa_guide/09.10`). Never rely
-on someone else's module-level pop, and never pop once at import time.
+Upstream fixed the leak in `f383bce35c` (PR #6770); the first release with it
+is **`v5.5.0.dev1`** (`v5.5.0rc1`/master too — `v5.0.2` and `v5.4.0` still
+leak). Check the installed version before blaming an operator.
+
+If you are stuck on an older FlagGems, scope a `pop`/restore around your own
+compile+launch window (`docs/qsa_guide/09.10`). Never rely on someone else's
+module-level pop, and never pop once at import time.
 
 `enable_auto_blockify=False` (per kernel) is **not** a replacement: the TTIR
 pass `add_auto_blockify` reads the env var itself, so the kernel stays
 blockified while the launcher does not, which faults with
-`vector core exception`. Pass the option only to keep it in `options.hash()`
+`vector core exception`. The option only helps by entering `options.hash()`
 (the cache key); the pop is what actually changes the code.
 
 ## Test harness conventions in FlagGems-vllm

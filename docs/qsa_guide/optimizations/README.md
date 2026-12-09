@@ -30,7 +30,7 @@
 | 4 | [decode/04](decode/04_grouped_score_select.md) | `dcf4f33` | grouped：把 top-k 藏进打分（手工同步 + 融合归并） |
 | 5 | [decode/05](decode/05_small_batch_group_lanes.md) | `645f05f` | 小 batch 的组 lane、8 组归并 bug、阈值下探到 8 行 |
 | 6 | [decode/06](decode/06_page192_and_int8_unmasked.md) | `3dc6ff8` | 页宽 192 做 tile、int8 重调、大 pool 的 int8 无 mask |
-| 7 | [decode/07](decode/07_all_blocks_parallel.md) | `e62e907` + `b54eb00` | 把 `TRITON_ALL_BLOCKS_PARALLEL` 从编译窗口里摘掉（新 base 的 13% 回归），并重扫 grouped unroll |
+| 7 | [decode/07](decode/07_grouped_unroll_resweep.md) | `b54eb00` | grouped 页循环 unroll 4 → 2（流水恢复后深展开只增负担） |
 
 ### prefill 分支 `pr/qsa-prefill`
 

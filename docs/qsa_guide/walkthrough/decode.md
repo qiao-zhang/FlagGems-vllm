@@ -88,21 +88,16 @@ runtime.replace_customized_ops(globals())   # 用后端实现覆盖同名符号
 
 ---
 
-## 2.5 编译窗口：`_pipelined_compile()`
+## 2.5 和 `TRITON_ALL_BLOCKS_PARALLEL` 的关系：本算子不碰它
 
-Ascend 实现里所有 kernel 的编译/发射都包在
+`flag_gems < v5.5.0.dev1` 在 import 时会把 `TRITON_ALL_BLOCKS_PARALLEL=1` 导出到全局，
+Ascend 后端随即放弃多级流水（本算子的页循环正依赖它），**整 op 慢 13%**。上游
+`f383bce35c`（#6770）已经把它改成只包住 sparse-attention 的发射；`v5.5.0.dev1` 起不再
+有这个问题。
 
-```python
-with torch_device_fn.device(q.device), _pipelined_compile():
-```
-
-里。它只做一件事：在自己的窗口内 `pop` 掉 `TRITON_ALL_BLOCKS_PARALLEL`，退出时恢复。
-
-为什么需要：`flag_gems` 在 import 时把这个变量置 1，Ascend 后端在该模式下"所有 block
-并行调度"、放弃多级流水；而第 6 节的页循环正靠流水把"下一页 K 的 DMA"和"当前页的 dot"
-叠起来。变量是否还留着取决于**进程的 import 顺序**（`deep_gemm_fp8_o_proj` 会在模块级
-顺手 pop 一次），所以换一个 base 就可能从 329 µs 变 384 µs。把窗口收窄到我们自己，
-行为就与 import 顺序无关，也不影响其它算子（`09.10`、`optimizations/decode/07`）。
+所以本算子里**看不到任何 `os.environ` 操作**：我们不 `pop`、也不传 per-kernel option。
+性能前提是环境的 `flag_gems ≥ v5.5.0.dev1`；如果你必须在老版本上跑，见 `09.10`
+（含"per-kernel option 不能替代环境窗口"的实测，`09.10.1`）。
 
 ---
 
