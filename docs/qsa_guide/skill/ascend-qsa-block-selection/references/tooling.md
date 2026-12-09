@@ -112,8 +112,8 @@ blockified while the launcher does not, which faults with
 - `tests/qsa_select_paged_prefill_utils.py`: pinned-vLLM in-process reference
   (skips when vLLM is not installed; the isolated adapter was removed because
   its worker script was never committed).
-- `benchmark/test_qsa_select_paged_{decode,prefill}.py` with
-  `benchmark/qsa_cann_ascend_baseline.py`: same-process A/B vs CANN.
+- `benchmark/test_qsa_select_paged_{decode,prefill}.py`: same-process A/B vs
+  CANN; the vendor baseline is inlined in each file.
 - Profiling dumps (`export_only_prof_dir/`, `extra-info/`) are artifacts; keep
   them out of commits.
 

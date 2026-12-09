@@ -468,7 +468,7 @@ def _get_row_starts(device, rows):
 
 测试依据：`tests/test_qsa_select_paged_prefill.py`（46 个数值用例 + grouped/chunk/owners
 覆盖）；benchmark：`benchmark/test_qsa_select_paged_prefill.py` 的 18 个 case，对
-`benchmark/qsa_cann_ascend_baseline.py`，同进程交替 A/B。
+文件内联的 CANN 基线，同进程交替 A/B。
 
 ---
 

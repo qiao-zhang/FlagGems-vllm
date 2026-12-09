@@ -58,9 +58,8 @@ Key constants: `_SCORE_UNROLL=4`, `_SCORE_WAVES=2`, `_SCORE_MAX_PROGRAMS=40`,
 | --- | --- |
 | `runtime/backend/_ascend/ops/persistent_topk.py` | radix top-k fallback (`k ∈ {512,1024,2048}`) |
 | `runtime/backend/_ascend/ops/top_k_per_row_prefill.py` | TLE range entry + shared seg-sort route |
-| `benchmark/qsa_cann_ascend_baseline.py` | CANN `npu_lightning_indexer` baseline |
-| `tests/test_qsa_select_paged_{decode,prefill}.py` | accuracy, grouping, route geometry |
-| `benchmark/test_qsa_select_paged_{decode,prefill}.py` | 14 / 18 deployment shapes |
+| `tests/test_qsa_select_paged_{decode,prefill}.py` | accuracy, grouping, route geometry (Ascend cases at the end) |
+| `benchmark/test_qsa_select_paged_{decode,prefill}.py` | 14 / 18 deployment shapes; CANN baseline inlined |
 
 ## Long-form documentation in the repo
 

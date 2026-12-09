@@ -536,7 +536,7 @@ def _select_topk(..., geometry=None):
 
 测试依据：`tests/test_qsa_select_paged_decode.py`（accuracy / grouped / page_tail /
 large_pool / tle_topk_safe_geometry）；benchmark：`benchmark/test_qsa_select_paged_decode.py`
-对 `benchmark/qsa_cann_ascend_baseline.py`，同进程交替 A/B。
+（CANN 基线内联在文件末尾），同进程交替 A/B。
 
 ---
 

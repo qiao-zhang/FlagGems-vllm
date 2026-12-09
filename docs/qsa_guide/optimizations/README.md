@@ -94,7 +94,7 @@ PATCH_V4=1 ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src \
 # 对 CANN lightning indexer 的端到端 A/B（kernel 模式）
 # 本机脚本在 /tmp/opencode/bench_decode_vs_cann_*.py、bench_prefill_vs_cann.py；
 # 仓库内的等价入口是 benchmark/test_qsa_select_paged_decode.py /
-# benchmark/test_qsa_select_paged_prefill.py，以及 benchmark/qsa_cann_ascend_baseline.py。
+# benchmark/test_qsa_select_paged_prefill.py（CANN 基线就内联在这两个文件里）。
 ASCEND_RT_VISIBLE_DEVICES=0 PYTHONPATH=src PATCH_V4=1 \
   python docs/qsa_guide/assets/run_with_bytecode_patch.py /tmp/opencode/bench_prefill_vs_cann.py
 ```
