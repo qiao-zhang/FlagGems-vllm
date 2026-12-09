@@ -101,18 +101,49 @@ except ModuleNotFoundError:  # stock Triton: the grouped path stays off
 logger = logging.getLogger(__name__)
 
 
+def _supports_pipeline_option() -> bool:
+    """Whether this backend exposes the pipeline mode as a *kernel* option."""
+    fields = getattr(
+        getattr(_ascend_compiler, "NPUOptions", None), "__dataclass_fields__", {}
+    )
+    return "enable_auto_blockify" in fields
+
+
+# ``flag_gems`` exports ``TRITON_ALL_BLOCKS_PARALLEL=1`` on import.  With that
+# knob the Ascend backend schedules every block in parallel and gives up the
+# multi-stage pipeline our page/group loops rely on: measured on the production
+# decode shape (rows=128, columns=16896, bf16) the op goes 336 us -> 380 us
+# (-13%) purely from the environment a newer base commit happens to leave set
+# (see docs/qsa_guide/09.10).
+#
+# ``enable_auto_blockify=False`` alone is NOT enough, and is in fact unsafe: the
+# TTIR pass ``add_auto_blockify`` reads ``TRITON_ALL_BLOCKS_PARALLEL`` from the
+# environment itself ("Apply auto blockify v2 when ... is 1"), while the option
+# only suppresses ``--enable-auto-blockify-loop`` and the launcher's block map.
+# With the env var still set the kernel is blockified but launched unpipelined:
+# measured `vector core exception` on the first timed batch, with a 304-byte
+# npubin difference against the correct build.  The env var must be cleared
+# while the kernel compiles, so the window below is mandatory.  The option is
+# still passed when available because it enters ``options.hash()``, i.e. the
+# compile cache key -- a kernel built under the other mode is then never reused
+# for us.
+_PIPELINE_KWARGS = (
+    {"enable_auto_blockify": False} if _supports_pipeline_option() else {}
+)
+
+
 @contextlib.contextmanager
 def _pipelined_compile():
-    """Compile our kernels without Ascend's ``TRITON_ALL_BLOCKS_PARALLEL``.
+    """Pop ``TRITON_ALL_BLOCKS_PARALLEL`` for this window, then restore.
 
-    ``flag_gems`` exports ``TRITON_ALL_BLOCKS_PARALLEL=1`` on import.  With that
-    knob the Ascend backend schedules every block in parallel and gives up the
-    multi-stage pipeline these loops rely on: measured on the production decode
-    shape (rows=128, columns=16896, bf16) the op goes 336 us -> 380 us (-13%)
-    purely from the environment a newer base commit happens to leave set.  Other
-    Ascend ops already disable it around their own compilation
-    (``deep_gemm_fp8_o_proj``, ``silu_and_mul_with_clamp``); scope it to this
-    operator's compiles, then restore, so no other operator is affected.
+    ``flag_gems`` exports ``TRITON_ALL_BLOCKS_PARALLEL=1`` on import; leaving it
+    set costs the production decode shape 13% (the backend gives up its
+    multi-stage pipeline).  Older trees cleared it by luck: the Ascend op
+    ``deep_gemm_fp8_o_proj`` pops it at module import, and that used to run
+    *after* ``flag_gems`` set it.  A newer base reorders the imports, so the pop
+    became a no-op -- we scope our own window instead of relying on it.  Other
+    Ascend ops manage the same knob around their own compiles
+    (``deep_gemm_fp8_o_proj``, ``silu_and_mul_with_clamp``).
     """
     previous = os.environ.pop("TRITON_ALL_BLOCKS_PARALLEL", None)
     try:
@@ -689,6 +720,7 @@ def _run_segsort_nopad(logits, visible, out, rows, columns, topk, geometry) -> N
         PADW=padw,
         TMP_SZ=seg_len * SORT_TMP_MUL,
         SORT_IMPL=_SORT_IMPL_BASE,
+        **_PIPELINE_KWARGS,
     )
     _ascend_topk_seg_merge_kernel[(rows,)](
         starts,
@@ -699,6 +731,7 @@ def _run_segsort_nopad(logits, visible, out, rows, columns, topk, geometry) -> N
         SEGS=segs,
         SLOTS=slots,
         SEG_LEN=seg_len,
+        **_PIPELINE_KWARGS,
     )
 
 
@@ -740,14 +773,18 @@ def _select_topk(
                 stacklevel=2,
             )
     # persistent_topk asserts k in (512, 1024, 2048); see the module docstring.
-    persistent_topk(
-        logits,
-        visible_blocks,
-        block_indices,
-        _get_topk_workspace(logits.device, rows),
-        k=block_topk,
-        max_seq_len=columns,
-    )
+    # persistent_topk is a shared host function, so its kernels cannot take
+    # our per-kernel option: scope the env var instead (a no-op when the
+    # per-kernel route is unavailable and the caller already popped it).
+    with _pipelined_compile():
+        persistent_topk(
+            logits,
+            visible_blocks,
+            block_indices,
+            _get_topk_workspace(logits.device, rows),
+            k=block_topk,
+            max_seq_len=columns,
+        )
 
 
 @triton.jit
@@ -1388,7 +1425,7 @@ def _run_grouped_score_select(
             num_stages=_GROUPED_NUM_STAGES,
             multibuffer=_GROUPED_MULTIBUFFER,
             disable_auto_inject_block_sync=manual_sync,
-            **_GROUPED_COMPILE_OPTS,
+            **{**_PIPELINE_KWARGS, **_GROUPED_COMPILE_OPTS},
         )
 
     if not manual:
@@ -1451,6 +1488,7 @@ def _run_grouped_score_select(
             SEG_LEN=group_cols,
             N_REST=groups - _GROUPED_MIN_GROUPS,
             GRID=merge_grid,
+            **_PIPELINE_KWARGS,
         )
         return
     _qsa_grouped_merge_pairs_kernel[(merge_grid,)](
@@ -1464,6 +1502,7 @@ def _run_grouped_score_select(
         SLOTS=slots,
         SEG_LEN=group_cols,
         GRID=merge_grid,
+        **_PIPELINE_KWARGS,
     )
     _qsa_grouped_merge_final_kernel[(merge_grid,)](
         row_starts,
@@ -1478,6 +1517,7 @@ def _run_grouped_score_select(
         SEG_LEN=group_cols,
         N_REST=groups - _GROUPED_MIN_GROUPS,
         GRID=merge_grid,
+        **_PIPELINE_KWARGS,
     )
 
 
@@ -1624,6 +1664,7 @@ def qsa_select_paged_decode(
                 block_indices,
                 TOPK=block_topk,
                 BLOCK=_FILL_BLOCK,
+                **_PIPELINE_KWARGS,
             )
             return
         # One segment of slack after the last row lets the seg-sort read its
@@ -1769,6 +1810,7 @@ def qsa_select_paged_decode(
             INTERIOR_UNMASKED=interior_unmasked,
             num_warps=_SCORE_NUM_WARPS,
             num_stages=_SCORE_NUM_STAGES,
+            **_PIPELINE_KWARGS,
         )
         _select_topk(
             logits,
