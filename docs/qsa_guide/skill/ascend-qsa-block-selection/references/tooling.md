@@ -95,6 +95,12 @@ Fix: scope a `pop`/restore around your own compile+launch window (see
 `_pipelined_compile()` in the decode op and `docs/qsa_guide/09.10`). Never rely
 on someone else's module-level pop, and never pop once at import time.
 
+`enable_auto_blockify=False` (per kernel) is **not** a replacement: the TTIR
+pass `add_auto_blockify` reads the env var itself, so the kernel stays
+blockified while the launcher does not, which faults with
+`vector core exception`. Pass the option only to keep it in `options.hash()`
+(the cache key); the pop is what actually changes the code.
+
 ## Test harness conventions in FlagGems-vllm
 
 - `tests/test_qsa_select_paged_{decode,prefill}.py`: accuracy vs torch reference,

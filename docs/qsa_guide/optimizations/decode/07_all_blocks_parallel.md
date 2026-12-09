@@ -96,6 +96,12 @@ with torch_device_fn.device(q.device), _pipelined_compile():
 - 新 base 上我们的 kernel 在"无该变量"下编译，其它算子拿到的是 `"1"`（恢复原值）；
 - 退出时严格恢复，不改变进程级状态。
 
+另外每个 launch 还带了 `enable_auto_blockify=False`（后端支持时）。它**不能替代**窗口：
+TTIR pass `add_auto_blockify` 自己读环境变量，只传 option 会出现"kernel 被 blockify、
+launcher 不 blockify"，第一次计时批量就 `vector core exception`（细节与对照实验见
+`09.10.1`）。带它的唯一目的是进 `options.hash()`——让缓存键包含这个模式，另一种模式
+编出来的二进制不会被复用。
+
 注意**不能**改成"模块 import 时 pop 一次"：那只是把别人的运气换成我们的运气，
 下次 import 顺序再变就又回去了。
 

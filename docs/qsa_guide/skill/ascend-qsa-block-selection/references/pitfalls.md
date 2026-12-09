@@ -62,6 +62,7 @@ capture check) reveal it.
 | E7 | same code, new base, **~13% slower** | `TRITON_ALL_BLOCKS_PARALLEL=1` left set by import order → no pipeline | scope a pop/restore around your compile window (`tooling.md`) |
 | E8 | compile never finishes (10–40 min, 100% CPU) | int8 dot / odd epilogue + `sort_1d_pack` in one kernel | not fixable from Triton on this bishengir; keep the two-kernel route |
 | E9 | every compile suddenly slow | orphaned `bishengir-compile` from a killed run | `ps -eo pid,etime,pcpu,args \| grep bishengir`, kill it |
+| E10 | `vector core exception` right after replacing the env pop with `enable_auto_blockify=False` | the TTIR pass reads the env itself; kernel blockified, launcher not | keep the env pop; the option only fixes the cache key (`09.10.1`) |
 
 ## F. Measurement
 
