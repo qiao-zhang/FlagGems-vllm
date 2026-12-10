@@ -1,428 +1,887 @@
-# SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 FlagOS Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Correctness tests and shared inference fixtures for QSA paged prefill."""
 
 import math
 from importlib import import_module
+from unittest.mock import patch
 
 import pytest
 import torch
-import triton
 
 import flaggems_vllm
 
 from . import conftest as cfg
 
-try:
-    from .qsa_select_paged_prefill_utils import (
-        assert_native_selection,
-        assert_selection,
-        assert_upstream_selection,
-        make_inputs,
-        make_upstream_no_complete_blocks_inputs,
-        make_upstream_prefill_inputs,
-        make_upstream_split_prefill_inputs,
-        torch_logits,
-        upstream_torch_logits,
-        vllm_reference,
-    )
-
-    _HAS_UTILS = True
-except Exception:  # the NVIDIA helpers are optional for Ascend-only runs
-    _HAS_UTILS = False
-
 op_module = import_module("flaggems_vllm.ops.qsa_select_paged_prefill")
 op = flaggems_vllm.qsa_select_paged_prefill
-pytestmark = pytest.mark.qsa_select_paged_prefill
+
+BF16_RTOL = 2e-4
+BF16_ATOL = 2e-3
+FP8_RTOL = 1e-3
+FP8_ATOL_PER_SQRT_DIM = 1e-3
+
+
+def make_inputs(
+    query_lengths,
+    compressed_lengths,
+    *,
+    k=512,
+    ratio=4,
+    page_size=16,
+    query_base=0,
+    visible=None,
+    padded=False,
+    device=None,
+    seed=20261013,
+    dtype=torch.bfloat16,
+    head_dim=128,
+    num_heads=4,
+    physical_pages=None,
+    table_columns=None,
+):
+    """Build request-major packed queries and shuffled physical pages."""
+    device = cfg.device if device is None else device
+    torch.manual_seed(seed)
+    rows = sum(query_lengths)
+    pages_per_req = [
+        (length + page_size - 1) // page_size for length in compressed_lengths
+    ]
+    width = max(pages_per_req) if table_columns is None else table_columns
+    num_pages = sum(pages_per_req) if physical_pages is None else physical_pages
+    if width < max(pages_per_req) or num_pages < sum(pages_per_req):
+        raise ValueError("Cache/table capacity cannot truncate prefill inputs")
+    q = torch.randn(
+        (rows, num_heads, head_dim), dtype=torch.bfloat16, device=device
+    ).to(dtype)
+    cache = torch.randn(
+        (num_pages, page_size, 1, head_dim), dtype=torch.bfloat16, device=device
+    ).to(dtype)
+    page_order = torch.randperm(num_pages, device=device).to(torch.int32)
+    table = torch.full(
+        (len(query_lengths), width), -1, dtype=torch.int32, device=device
+    )
+    cursor = 0
+    for request, count in enumerate(pages_per_req):
+        table[request, :count] = page_order[cursor : cursor + count]
+        cursor += count
+    offsets = [query_base]
+    default_visible = []
+    for length, context in zip(query_lengths, compressed_lengths):
+        offsets.append(offsets[-1] + length)
+        # Simulate the last `length` logical tokens of a causal prefill request.
+        default_visible.extend(
+            max(0, min(context, (context * ratio - length + row + 1) // ratio))
+            for row in range(length)
+        )
+    starts = torch.tensor(offsets, dtype=torch.int32, device=device)
+    visible = torch.tensor(
+        default_visible if visible is None else visible,
+        dtype=torch.int32,
+        device=device,
+    )
+    if padded:
+        q_storage = torch.empty(
+            (rows, num_heads + 1, head_dim), dtype=q.dtype, device=device
+        )
+        q_storage[:, :num_heads].copy_(q)
+        q = q_storage[:, :num_heads]
+        cache_storage = torch.empty(
+            (num_pages, page_size + 1, 1, head_dim), dtype=cache.dtype, device=device
+        )
+        cache_storage[:, :page_size].copy_(cache)
+        cache = cache_storage[:, :page_size]
+        table_storage = torch.full(
+            (len(query_lengths), width * 2), -1, dtype=table.dtype, device=device
+        )
+        table_storage[:, ::2].copy_(table)
+        table = table_storage[:, ::2]
+    output = torch.full((rows, k), -17, dtype=torch.int32, device=device)
+    return (
+        q,
+        cache,
+        table,
+        starts,
+        visible,
+        k * ratio,
+        ratio,
+        max(query_lengths),
+        output,
+        max(compressed_lengths) * ratio,
+    )
+
+
+def make_upstream_prefill_inputs(*, seq_len_slack=0, device=None, dtype=torch.bfloat16):
+    """Exact BF16/FP8 inputs from upstream test_qsa_prefill_selection_correctness.
+
+    Source: vLLM tests/models/qwen4_exp/test_qsa_reference.py.
+    The oversized page table and page size 24 exercise clipped logits widths
+    that need not coincide with the physical page geometry.
+    """
+    device = cfg.device if device is None else device
+    torch.manual_seed(2)
+    query_lengths = [3, 33]
+    q = torch.randn((36, 4, 128), device=device, dtype=torch.bfloat16).to(dtype)
+    cache = torch.randn((128, 24, 1, 128), device=device, dtype=torch.bfloat16).to(
+        dtype
+    )
+    table = torch.randperm(128, device=device, dtype=torch.int32).reshape(2, 64)
+    starts = torch.tensor([0, 3, 36], device=device, dtype=torch.int32)
+    sequence_lengths = torch.tensor([5120, 4224], device=device, dtype=torch.int32)
+    token_to_req = torch.repeat_interleave(
+        torch.arange(2, device=device, dtype=torch.int32),
+        torch.tensor(query_lengths, device=device),
+    )
+    positions = torch.cat(
+        [
+            torch.arange(length - queries, length, device=device, dtype=torch.int32)
+            for queries, length in zip(query_lengths, [5120, 4224])
+        ]
+    )
+    visible = torch.minimum(
+        (positions + 1) // 4,
+        sequence_lengths.index_select(0, token_to_req.long()) // 4,
+    )
+    return (
+        q,
+        cache,
+        table,
+        starts,
+        visible,
+        2048,
+        4,
+        33,
+        torch.full((36, 512), -17, device=device, dtype=torch.int32),
+        5120 + seq_len_slack,
+    )
+
+
+def make_upstream_split_prefill_inputs(decode_query_len, *, device=None):
+    """Prefill slice from upstream test_qsa_split_selection_correctness.
+
+    Preserve the preceding decode rows so query_start_loc has its original
+    nonzero base. Decode and compressed-index expansion are separate APIs.
+    """
+    device = cfg.device if device is None else device
+    torch.manual_seed(13)
+    query_lengths = [decode_query_len, decode_query_len, 33]
+    rows = sum(query_lengths)
+    q = torch.randn((rows, 4, 128), device=device, dtype=torch.bfloat16)
+    cache = torch.randn((120, 16, 1, 128), device=device, dtype=torch.bfloat16)
+    table = torch.arange(120, device=device, dtype=torch.int32).view(3, 40)
+    starts = torch.tensor(
+        [0, decode_query_len, 2 * decode_query_len, rows],
+        device=device,
+        dtype=torch.int32,
+    )
+    positions = torch.cat(
+        [torch.arange(2560 - queries, 2560, device=device) for queries in query_lengths]
+    )
+    visible = ((positions + 1) // 4).to(torch.int32)
+    prefill = slice(2 * decode_query_len, rows)
+    return (
+        q[prefill],
+        cache,
+        table[2:],
+        starts[2:],
+        visible[prefill],
+        2048,
+        4,
+        33,
+        torch.full((33, 512), -17, device=device, dtype=torch.int32),
+        2560,
+    )
+
+
+def make_upstream_no_complete_blocks_inputs(*, device=None):
+    """Exact selection inputs from the upstream D=8 zero-visible fixture."""
+    device = cfg.device if device is None else device
+    return (
+        torch.zeros((2, 4, 8), device=device, dtype=torch.bfloat16),
+        torch.zeros((1, 16, 1, 8), device=device, dtype=torch.bfloat16),
+        torch.zeros((1, 1), device=device, dtype=torch.int32),
+        torch.tensor([0, 2], device=device, dtype=torch.int32),
+        torch.zeros((2,), device=device, dtype=torch.int32),
+        2048,
+        4,
+        2,
+        torch.empty((2, 512), device=device, dtype=torch.int32),
+        64,
+    )
+
+
+def torch_logits(q, cache, table, starts, visible, width=None):
+    """Independent FP32 reference, with inactive columns set to -inf."""
+    width = table.shape[1] * cache.shape[1] if width is None else width
+    logits = torch.full((q.shape[0], width), -torch.inf, device=q.device)
+    offsets = (starts - starts[0]).cpu().tolist()
+    lengths = visible.cpu().tolist()
+    for request in range(table.shape[0]):
+        begin, end = offsets[request : request + 2]
+        if begin == end:
+            continue
+        count = max(lengths[begin:end], default=0)
+        if count == 0:
+            continue
+        columns = torch.arange(count, device=q.device)
+        pages = table[request, columns // cache.shape[1]].long()
+        keys = cache[pages, columns % cache.shape[1], 0].float()
+        scores = torch.einsum("rhd,cd->rhc", q[begin:end].float(), keys)
+        scores = scores.clamp_min(0).sum(1)
+        mask = columns[None, :] < visible[begin:end, None]
+        logits[begin:end, :count] = torch.where(mask, scores, -torch.inf)
+    return logits
+
+
+def torch_select(
+    q,
+    cache,
+    table,
+    starts,
+    visible,
+    token_topk,
+    ratio,
+    max_query_len,
+    output,
+    max_seq_len,
+):
+    """Select compressed groups with Torch FP32 scores and unsorted TopK.
+
+    Request-local row chunks bound the temporary score tensors. This reference
+    includes host metadata reads and is separate from native vLLM timings.
+    """
+    del max_query_len
+    k = token_topk // ratio
+    width = min(table.shape[1] * cache.shape[1], (max_seq_len + ratio - 1) // ratio)
+    output.fill_(-1)
+    offsets = (starts - starts[0]).cpu().tolist()
+    for request, (begin, end) in enumerate(zip(offsets, offsets[1:])):
+        for first in range(begin, end, 256):
+            last = min(first + 256, end)
+            local_starts = torch.tensor(
+                [0, last - first], dtype=starts.dtype, device=starts.device
+            )
+            scores = torch_logits(
+                q[first:last],
+                cache,
+                table[request : request + 1],
+                local_starts,
+                visible[first:last],
+                width,
+            )
+            selected = torch.topk(scores, min(k, width), dim=1, sorted=False).indices
+            selected = torch.where(selected < visible[first:last, None], selected, -1)
+            output[first:last, : selected.shape[1]].copy_(selected.to(torch.int32))
+
+
+def upstream_torch_logits(q, cache, table, starts, visible):
+    """Upstream fixture's exact FP32 einsum/reduction, before sqrt(D) scaling.
+
+    Only use with the upstream fixtures whose entire page tables are valid.
+    Other fixtures may contain sentinel page IDs and use ``torch_logits``.
+    """
+    lengths = starts[1:] - starts[:-1]
+    token_to_req = torch.repeat_interleave(
+        torch.arange(table.shape[0], device=q.device, dtype=torch.int32), lengths
+    )
+    pages = table.index_select(0, token_to_req.long()).long()
+    keys = cache[pages, :, 0, :].flatten(1, 2)
+    scores = torch.einsum("rhd,rnd->rnh", q.float(), keys.float())
+    logits = torch.relu(scores).sum(dim=-1)
+    columns = torch.arange(keys.shape[1], device=q.device).unsqueeze(0)
+    return logits.masked_fill(columns >= visible.unsqueeze(1), -torch.inf)
+
+
+def assert_selection(logits, visible, output, *, rtol=2e-4, atol=2e-3):
+    """Check count, range, uniqueness, padding and the selected score multiset."""
+    k = output.shape[1]
+    lengths = visible.cpu().tolist()
+    for row, length in enumerate(lengths):
+        selected = output[row]
+        valid = selected[selected >= 0].long()
+        count = min(length, k)
+        assert valid.numel() == count, (row, length, selected)
+        assert (selected >= -1).all(), (row, selected)
+        assert (valid < length).all(), (row, valid, length)
+        assert valid.unique().numel() == count, (row, valid)
+        assert (selected == -1).sum().item() == k - count
+        if count:
+            actual = logits[row, valid].sort().values
+            expected = logits[row, :length].topk(count).values.sort().values
+            torch.testing.assert_close(actual, expected, rtol=rtol, atol=atol)
+
+
+def assert_upstream_selection(logits, visible, output, *, dtype, head_dim=128):
+    """Match upstream BF16 index equality and SM90 FP8 value tolerances.
+
+    The upstream Torch reference divides scores by sqrt(D); production scores
+    are unscaled. Scaling here reproduces its FP8 absolute tolerance and BF16
+    reference Top-K without changing the production scoring contract.
+    """
+    fp8 = dtype == torch.float8_e4m3fn
+    scale = head_dim**-0.5
+    assert_selection(
+        logits,
+        visible,
+        output,
+        rtol=1e-3 if fp8 else 2e-4,
+        atol=1e-3 / scale if fp8 else 2e-3,
+    )
+    for row, length in enumerate(visible.cpu().tolist()):
+        count = min(length, output.shape[1])
+        scores = logits[row, :length] / head_dim**0.5
+        if fp8:
+            if count:
+                selected = output[row][output[row] >= 0].long()
+                torch.testing.assert_close(
+                    scores[selected].sort().values,
+                    scores.topk(count).values.sort().values,
+                    rtol=1e-3,
+                    atol=1e-3,
+                )
+        else:
+            expected = torch.full_like(output[row], -1)
+            if count:
+                expected[:count] = scores.topk(count).indices.to(torch.int32)
+            torch.testing.assert_close(
+                output[row].sort().values, expected.sort().values, rtol=0, atol=0
+            )
+
+
+def assert_native_selection(logits, visible, actual, native, *, dtype, head_dim):
+    """Compare selected scores, counts and padding against native vLLM.
+
+    Upstream BF16 fixtures separately check exact index sets.
+    Synthetic ties may choose different equivalent indices; compare their
+    selected score multisets directly, including valid counts and -1 padding.
+    """
+    for row, length in enumerate(visible.cpu().tolist()):
+        count = min(length, actual.shape[1])
+        a = actual[row][actual[row] >= 0].long()
+        b = native[row][native[row] >= 0].long()
+        assert a.numel() == b.numel() == count
+        assert (actual[row] == -1).sum() == (native[row] == -1).sum()
+        scores = logits[row]
+        if dtype == torch.float8_e4m3fn:
+            scores = scores / head_dim**0.5
+        torch.testing.assert_close(
+            scores[a].sort().values,
+            scores[b].sort().values,
+            rtol=1e-3 if dtype == torch.float8_e4m3fn else 2e-4,
+            atol=1e-3 if dtype == torch.float8_e4m3fn else 2e-3,
+        )
+
+
+def _hygon_qsa_select_paged_prefill(
+    q,
+    k_cache,
+    page_table,
+    query_start_loc,
+    visible_blocks,
+    token_topk,
+    compress_ratio,
+    max_query_len,
+    block_indices,
+    max_seq_len,
+):
+    from vllm.models.qwen4_exp.amd.ops.qsa import qsa_mqa_paged
+    from vllm.platforms import current_platform
+
+    current_platform.import_kernels()
+    rows = q.shape[0]
+    num_requests = query_start_loc.numel() - 1
+    query_lens = torch.diff(query_start_loc).to(torch.int32)
+    token_to_req = torch.repeat_interleave(
+        torch.arange(num_requests, device=q.device, dtype=torch.int32),
+        query_lens,
+    )
+    query_positions = visible_blocks * compress_ratio - 1
+    sequence_lengths = torch.zeros(
+        num_requests, device=q.device, dtype=torch.int32
+    ).scatter_reduce(0, token_to_req.long(), visible_blocks, reduce="amax")
+    sequence_lengths = sequence_lengths * compress_ratio
+    logits, actual_visible = qsa_mqa_paged(
+        q,
+        k_cache,
+        page_table,
+        token_to_req,
+        query_positions,
+        sequence_lengths,
+        compress_ratio,
+    )
+    torch.ops._C.top_k_per_row_decode(
+        logits,
+        1,
+        actual_visible,
+        block_indices,
+        rows,
+        logits.stride(0),
+        logits.stride(1),
+        token_topk // compress_ratio,
+    )
+
+
+def vllm_reference():
+    """Import vLLM's own QSA operator when it is available."""
+    if flaggems_vllm.vendor_name == "hygon":
+        from types import SimpleNamespace
+
+        return SimpleNamespace(qsa_select_paged_prefill=_hygon_qsa_select_paged_prefill)
+    module = (
+        "vllm_metax.models.qwen4_exp.metax.ops.qsa_indexer_fallback"
+        if flaggems_vllm.vendor_name == "metax"
+        else "vllm.models.qwen4_exp.nvidia.ops.qsa_indexer"
+    )
+    import vllm._custom_ops  # noqa: F401 - registers torch.ops._C
+
+    return pytest.importorskip(
+        module,
+        reason="vLLM QSA is required for the native cross-check",
+    )
+
+
+class QsaPrefillCase:
+    """Build one packed prefill launch and its independent Torch reference."""
+
+    def __init__(
+        self,
+        *,
+        query_lengths=(7, 0, 13),
+        compressed_lengths=(1536, 17, 2048),
+        dtype=torch.bfloat16,
+        device=None,
+        metadata_dtype=torch.int32,
+        fixture="packed",
+        seq_len_slack=0,
+        decode_query_len=1,
+        zero_scores=False,
+        operands=None,
+        **settings,
+    ):
+        self.fixture = fixture
+        self.device = cfg.device if device is None else device
+        if operands is None:
+            if fixture == "upstream_prefill":
+                operands = make_upstream_prefill_inputs(
+                    seq_len_slack=seq_len_slack, dtype=dtype, device=self.device
+                )
+            elif fixture == "upstream_split":
+                operands = make_upstream_split_prefill_inputs(
+                    decode_query_len, device=self.device
+                )
+            elif fixture == "no_complete_blocks":
+                operands = make_upstream_no_complete_blocks_inputs(device=self.device)
+            else:
+                operands = make_inputs(
+                    query_lengths,
+                    compressed_lengths,
+                    dtype=dtype,
+                    device=self.device,
+                    **settings,
+                )
+        (
+            self.q,
+            self.k_cache,
+            self.page_table,
+            self.query_start_loc,
+            self.visible_blocks,
+            self.token_topk,
+            self.compress_ratio,
+            self.max_query_len,
+            self.block_indices,
+            self.max_seq_len,
+        ) = operands
+        self.page_table = self.page_table.to(metadata_dtype)
+        self.query_start_loc = self.query_start_loc.to(metadata_dtype)
+        if zero_scores:
+            self.q.zero_()
+
+    def outputs(self):
+        return torch.full_like(self.block_indices, -17)
+
+    def score_args(self):
+        return (
+            self.q,
+            self.k_cache,
+            self.page_table,
+            self.query_start_loc,
+            self.visible_blocks,
+        )
+
+    def launch_args(self, output=None):
+        return (
+            *self.score_args(),
+            self.token_topk,
+            self.compress_ratio,
+            self.max_query_len,
+            self.block_indices if output is None else output,
+            self.max_seq_len,
+        )
+
+    def run_kernel(self):
+        output = self.outputs()
+        pointer = output.data_ptr()
+        result = flaggems_vllm.qsa_select_paged_prefill(*self.launch_args(output))
+        assert result is None
+        assert output.data_ptr() == pointer
+        return output
+
+    def run_reference(self):
+        output = self.outputs()
+        torch_select(*self.launch_args(output))
+        return output
+
+    def reference_scores(self):
+        if self.fixture in ("upstream_prefill", "upstream_split", "no_complete_blocks"):
+            return upstream_torch_logits(*self.score_args())
+        return torch_logits(*self.score_args())
+
+
+def _assert_matches(actual, expected, case) -> None:
+    """Check selection values, valid counts, unique indices and -1 padding."""
+    scores = case.reference_scores()
+    dtype, dim = case.q.dtype, case.q.shape[-1]
+    for output in (actual, expected):
+        if case.fixture in ("upstream_prefill", "upstream_split", "no_complete_blocks"):
+            assert_upstream_selection(
+                scores, case.visible_blocks, output, dtype=dtype, head_dim=dim
+            )
+        else:
+            fp8 = dtype == torch.float8_e4m3fn
+            assert_selection(
+                scores,
+                case.visible_blocks,
+                output,
+                rtol=FP8_RTOL if fp8 else BF16_RTOL,
+                atol=FP8_ATOL_PER_SQRT_DIM * dim**0.5 if fp8 else BF16_ATOL,
+            )
+    assert_native_selection(
+        scores, case.visible_blocks, actual, expected, dtype=dtype, head_dim=dim
+    )
+
+
+# Each entry describes a batch layout or a public API boundary. The native
+# comparison uses the same table; only unsupported native resource cases skip.
+CASES = [
+    pytest.param(dict(query_lengths=(1,), compressed_lengths=(17,)), id="single-short"),
+    pytest.param(
+        dict(
+            query_lengths=(7, 0, 13),
+            compressed_lengths=(1536, 17, 2048),
+            query_base=19,
+            padded=True,
+        ),
+        id="ragged-strided",
+    ),
+    pytest.param(
+        dict(
+            query_lengths=(33, 19),
+            compressed_lengths=(1537, 4097),
+            k=1024,
+            page_size=64,
+            query_base=61,
+        ),
+        id="topk1024",
+    ),
+    pytest.param(
+        dict(query_lengths=(17,), compressed_lengths=(4097,), k=2048), id="topk2048"
+    ),
+    pytest.param(
+        dict(
+            query_lengths=(39, 34),
+            compressed_lengths=(4096, 8192),
+            query_base=113,
+            budget_mb=1,
+        ),
+        id="cross-request-chunks",
+    ),
+    pytest.param(
+        dict(query_lengths=(7,), compressed_lengths=(1025,), head_dim=8),
+        id="dim8-scored",
+    ),
+    *[
+        pytest.param(
+            dict(
+                query_lengths=(7,),
+                compressed_lengths=(1537,),
+                visible=[0, 1, 511, 512, 513, 1024, 1537],
+                zero_scores=True,
+                page_size=page,
+            ),
+            id=f"ties-page{page}",
+        )
+        for page in (16, 64)
+    ],
+    *[
+        pytest.param(
+            dict(
+                query_lengths=lengths,
+                compressed_lengths=(17,),
+                visible=visible,
+                num_heads=heads,
+                head_dim=dim,
+            ),
+            id=f"{name}-h{heads}-d{dim}",
+        )
+        for name, lengths, visible in (
+            ("empty", (0,), []),
+            ("select-all", (5,), [0, 1, 3, 16, 17]),
+        )
+        for heads, dim in ((4, 128), (1, 1), (5, 96))
+    ],
+    *[
+        pytest.param(
+            dict(
+                query_lengths=(4, 0, 5),
+                compressed_lengths=(1025, 16, 1537),
+                query_base=37,
+                padded=True,
+                visible=[0, 1, 511, 1025, 512, 513, 800, 1024, 1537],
+                num_heads=heads,
+                head_dim=dim,
+                budget_mb=budget,
+            ),
+            id=f"h{heads}-d{dim}-budget{budget}",
+        )
+        for heads, dim in ((1, 7), (3, 24), (5, 96), (8, 256))
+        for budget in (0, 512)
+    ],
+    *[
+        pytest.param(
+            dict(fixture="upstream_prefill", seq_len_slack=slack, budget_mb=budget),
+            id=f"upstream-slack{slack}-budget{budget}",
+        )
+        for slack in (0, 1792)
+        for budget in (0, 512)
+    ],
+    *[
+        pytest.param(
+            dict(fixture="upstream_split", decode_query_len=length),
+            id=f"split-decode{length}",
+        )
+        for length in (1, 2, 3, 4)
+    ],
+    pytest.param(dict(fixture="no_complete_blocks"), id="no-complete-blocks"),
+    *[
+        pytest.param(
+            dict(
+                query_lengths=(rows,), compressed_lengths=(context,), k=k, query_base=53
+            ),
+            id=f"topk-r{rows}-k{k}",
+        )
+        for rows, context, k in (
+            (1, 4096, 1024),
+            (1, 8192, 2048),
+            (65, 8192, 512),
+            (65, 8192, 1024),
+            (65, 8192, 2048),
+        )
+    ],
+    *[
+        pytest.param(
+            dict(
+                query_lengths=(3, 7),
+                compressed_lengths=(1025, 1537),
+                query_base=19,
+                num_heads=heads,
+                head_dim=dim,
+            ),
+            id=f"native-h{heads}-d{dim}",
+        )
+        for heads, dim in ((1, 32), (3, 64))
+    ],
+    pytest.param(dict(metadata_dtype=torch.int64), id="metadata-int64"),
+]
+
+# Keep functional coverage aligned with the independent benchmark scenarios.
+PERFORMANCE_SCENARIOS = [
+    ("first_chunk", (16384,), 16384, 2712, 88),
+    ("budget_exact", (16384,), 32768, 2712, 88),
+    ("dominant_long", (16331,), 33842, 2712, 88),
+    ("tail112", (16368,), 32853, 2712, 88),
+    ("tail113", (16369,), 32851, 2712, 88),
+    ("two_balanced", (10371, 5958), 32932, 2712, 88),
+    ("two_skewed", (16330, 54), 32822, 2712, 88),
+    ("short_tail", (2316,), 33843, 2712, 88),
+    ("compact", (3200,) + (112,) * 38 + (96,) * 15, 4100, None, None),
+    ("long100k", (16384,), 118784, None, None),
+]
+
+if not cfg.QUICK_MODE:
+    CASES += [
+        pytest.param(
+            dict(
+                query_lengths=(129, 67, 31),
+                compressed_lengths=(8193, 4097, 1025),
+                query_base=97,
+                padded=True,
+                page_size=64,
+            ),
+            id="ragged-long",
+        ),
+        pytest.param(
+            dict(query_lengths=(512,), compressed_lengths=(16385,), k=1024),
+            id="long-prefill",
+        ),
+        *[
+            pytest.param(
+                dict(
+                    query_lengths=(4, 0, 5),
+                    compressed_lengths=(1025, 16, 1537),
+                    query_base=37,
+                    padded=True,
+                    num_heads=heads,
+                    head_dim=dim,
+                ),
+                id=f"h{heads}-d{dim}",
+            )
+            for heads, dim in ((1, 1), (2, 16), (5, 40), (12, 192), (17, 33), (3, 160))
+        ],
+        *[
+            pytest.param(
+                dict(
+                    query_lengths=queries,
+                    compressed_lengths=tuple((maximum + 3) // 4 for _ in queries),
+                    page_size=196,
+                    visible=[
+                        (maximum - query + row + 1) // 4
+                        for query in queries
+                        for row in range(query)
+                    ],
+                    physical_pages=physical,
+                    table_columns=columns,
+                ),
+                id=f"perf-{name}",
+            )
+            for name, queries, maximum, physical, columns in PERFORMANCE_SCENARIOS
+        ],
+    ]
+
+DTYPES = [
+    pytest.param(torch.bfloat16, id="bf16"),
+    pytest.param(
+        torch.float8_e4m3fn,
+        id="fp8",
+        marks=pytest.mark.skipif(
+            flaggems_vllm.vendor_name
+            not in ("nvidia", "mthreads", "metax", "thead", "hygon"),
+            reason="FP8 selection is currently validated on NVIDIA, MThreads, and MetaX",
+        ),
+    ),
+]
 
 
 @pytest.fixture
-def sm90():
-    if not _HAS_UTILS:
-        pytest.skip("tests/qsa_select_paged_prefill_utils.py is missing")
+def accelerator():
+    if torch.device(cfg.device).type == "cpu":
+        pytest.skip("QSA prefill requires an accelerator")
+    if flaggems_vllm.vendor_name == "nvidia":
+        old = torch.backends.cuda.matmul.allow_tf32
+        torch.backends.cuda.matmul.allow_tf32 = False
+        try:
+            yield
+        finally:
+            torch.backends.cuda.matmul.allow_tf32 = old
+    else:
+        yield
+
+
+def _case(settings, dtype, monkeypatch) -> QsaPrefillCase:
+    settings = dict(settings)
+    fixture = settings.get("fixture", "packed")
+    if fixture in ("upstream_split", "no_complete_blocks") and dtype != torch.bfloat16:
+        pytest.skip("The upstream fixture uses BF16 inputs")
+    budget = settings.pop("budget_mb", 512)
+    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", str(budget))
+    return QsaPrefillCase(dtype=dtype, **settings)
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.parametrize("settings", CASES)
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.skipif(
+    flaggems_vllm.device == "npu",
+    reason="CUDA/MUSA/MACA/PPU prefill cases; the Ascend suite is below",
+)
+def test_qsa_select_paged_prefill_matches_torch_reference(
+    accelerator, monkeypatch, settings, dtype, _ppu_caps
+) -> None:
+    case = _case(settings, dtype, monkeypatch)
+    _assert_matches(case.run_kernel(), case.run_reference(), case)
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(
+    flaggems_vllm.vendor_name not in ("nvidia", "mthreads", "metax", "thead", "hygon")
+    or (
+        flaggems_vllm.vendor_name == "nvidia"
+        and (
+            not torch.cuda.is_available()
+            or torch.cuda.get_device_capability() != (9, 0)
+        )
+    ),
+    reason="Native vLLM QSA comparison requires NVIDIA, MThreads, or MetaX",
+)
+@pytest.mark.parametrize("settings", CASES)
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.skipif(
+    flaggems_vllm.device == "npu",
+    reason="CUDA/MUSA/MACA/PPU prefill cases; the Ascend suite is below",
+)
+def test_qsa_select_paged_prefill_matches_vllm(
+    accelerator, monkeypatch, settings, dtype, _ppu_caps
+) -> None:
+    reference = vllm_reference()
+    case = _case(settings, dtype, monkeypatch)
+    # Native vLLM scores every nonempty batch, including select-all inputs.
+    # Restrict its cross-check to validated dot shapes; smaller dimensions
+    # remain covered by the independent Torch test.
     if (
-        flaggems_vllm.vendor_name != "nvidia"
-        or not torch.cuda.is_available()
-        or torch.cuda.get_device_capability() != (9, 0)
+        case.fixture == "packed"
+        and case.q.shape[0] > 0
+        and case.q.shape[1:] not in ((4, 128), (1, 32), (3, 64), (5, 96), (8, 256))
     ):
-        pytest.skip("NVIDIA SM90 accelerator required")
-    old = torch.backends.cuda.matmul.allow_tf32
-    torch.backends.cuda.matmul.allow_tf32 = False
-    yield
-    torch.backends.cuda.matmul.allow_tf32 = old
-
-
-CASES = [
-    ((1,), (17,), 512, 16, 0, False),
-    ((7, 0, 13), (1536, 17, 2048), 512, 16, 19, True),
-    ((33, 19), (1537, 4097), 1024, 64, 61, False),
-    ((17,), (4097,), 2048, 16, 0, False),
-]
-if not cfg.QUICK_MODE:
-    CASES += [
-        ((129, 67, 31), (8193, 4097, 1025), 512, 64, 97, True),
-        ((512,), (16385,), 1024, 16, 0, False),
-    ]
-
-
-@pytest.mark.parametrize("lengths,contexts,k,page_size,base,padded", CASES)
-@pytest.mark.parametrize("metadata_dtype", [torch.int32, torch.int64])
-def test_matches_torch(
-    sm90, lengths, contexts, k, page_size, base, padded, metadata_dtype
-):
-    args = list(
-        make_inputs(
-            lengths, contexts, k=k, page_size=page_size, query_base=base, padded=padded
-        )
-    )
-    args[2] = args[2].to(metadata_dtype)
-    args[3] = args[3].to(metadata_dtype)
-    reference = torch_logits(*args[:5])
-    pointer = args[8].data_ptr()
-    assert op(*args) is None
-    assert args[8].data_ptr() == pointer
-    assert_selection(reference, args[4], args[8])
-
-
-@pytest.mark.parametrize("page_size", [16, 64])
-def test_visible_counts_and_ties(sm90, page_size):
-    counts = [0, 1, 511, 512, 513, 1024, 1537]
-    args = make_inputs((len(counts),), (1537,), page_size=page_size, visible=counts)
-    args[0].zero_()  # Equal scores: valid unique selection matters, not tie order.
-    op(*args)
-    assert_selection(torch_logits(*args[:5]), args[4], args[8], rtol=0, atol=0)
-
-
-def test_relu_precedes_head_sum_and_score_is_unscaled(sm90):
-    args = make_inputs((5,), (1025,), visible=[0, 1, 512, 1024, 1025])
-    args[0].zero_()
-    args[1].zero_()
-    args[0][:, 0, 0] = 2
-    args[0][:, 1, 0] = -3
-    args[1][..., 0] = 1
-    scores = _scores(args, 0, 5)
-    mask = torch.arange(scores.shape[1], device="cuda")[None, :] < args[4][:, None]
-    torch.testing.assert_close(
-        scores[mask], torch.full_like(scores[mask], 2), rtol=0, atol=0
-    )
-
-
-def _scores(args, offset, count, workspace=None):
-    width = args[2].shape[1] * args[1].shape[1]
-    if workspace is None:
-        workspace = torch.full((count * width,), 12345.0, device="cuda")
-    return op_module._prefill_logits(
-        *args[:5], workspace, args[7], width, offset, count
-    )
-
-
-PARAMETERIZED_SHAPES = [(1, 7), (3, 24), (5, 96), (8, 256)]
-if not cfg.QUICK_MODE:
-    PARAMETERIZED_SHAPES += [(1, 1), (2, 16), (5, 40), (12, 192), (17, 33), (3, 160)]
-
-
-@pytest.mark.parametrize("num_heads,head_dim", PARAMETERIZED_SHAPES)
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
-@pytest.mark.parametrize("force_chunk", [False, True])
-def test_parameterized_heads_and_dims(
-    sm90, monkeypatch, num_heads, head_dim, dtype, force_chunk
-):
-    monkeypatch.setenv(
-        "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "0" if force_chunk else "512"
-    )
-    args = make_inputs(
-        (4, 0, 5),
-        (1025, 16, 1537),
-        query_base=37,
-        padded=True,
-        visible=[0, 1, 511, 1025, 512, 513, 800, 1024, 1537],
-        dtype=dtype,
-        num_heads=num_heads,
-        head_dim=head_dim,
-    )
-    expected = torch_logits(*args[:5])
-    original_score = op_module._prefill_logits
-    chunks = []
-
-    def checked_score(*score_args, **score_kwargs):
-        scores = original_score(*score_args, **score_kwargs)
-        width, offset, count = score_args[-3:]
-        chunks.append((offset, count))
-        mask = (
-            torch.arange(width, device=args[0].device)[None, :]
-            < args[4][offset : offset + count, None]
-        )
-        fp8 = dtype == torch.float8_e4m3fn
-        torch.testing.assert_close(
-            scores[mask],
-            expected[offset : offset + count, :width][mask],
-            rtol=1e-3 if fp8 else 2e-4,
-            atol=1e-3 * head_dim**0.5 if fp8 else 2e-3,
-        )
-        return scores
-
-    monkeypatch.setattr(op_module, "_prefill_logits", checked_score)
-    op(*args)
-    assert chunks == ([(row, 1) for row in range(9)] if force_chunk else [(0, 9)])
-    if dtype == torch.float8_e4m3fn:
-        assert_upstream_selection(
-            expected, args[4], args[8], dtype=dtype, head_dim=head_dim
+        pytest.skip("Native cross-check is limited to validated head/dimension pairs")
+    if dtype == torch.bfloat16 and case.q.shape[1:] == (8, 256):
+        pytest.skip("Native BF16 H8/D256 resource guard")
+    if flaggems_vllm.vendor_name in ("metax", "hygon"):
+        monkeypatch.setenv(
+            "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB",
+            str(settings.get("budget_mb", 512)),
         )
     else:
-        # Small D produces exact ties. Check scores/count/unique indices rather
-        # than requiring the same choice among tied boundary indices.
-        assert_selection(expected, args[4], args[8])
-
-
-@pytest.mark.parametrize(
-    "num_heads,head_dim,dtype",
-    [
-        (heads, dim, dtype)
-        for dtype in (torch.bfloat16, torch.float8_e4m3fn)
-        for heads, dim in ((1, 32), (3, 64), (5, 96), (8, 256))
-        # Original vLLM BF16 H8/D256 exceeds H800 shared memory. Keep this
-        # shape in our independent default/one-row tests above.
-        if not (dtype == torch.bfloat16 and (heads, dim) == (8, 256))
-    ],
-)
-def test_parameterized_against_vllm(sm90, num_heads, head_dim, dtype):
-    reference = vllm_reference()
-    args = make_inputs(
-        (3, 7),
-        (1025, 1537),
-        query_base=19,
-        dtype=dtype,
-        num_heads=num_heads,
-        head_dim=head_dim,
-    )
-    expected = torch_logits(*args[:5])
-    native_args = list(args)
-    native_args[8] = torch.empty_like(args[8])
+        monkeypatch.setattr(
+            reference.envs,
+            "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB",
+            settings.get("budget_mb", 512),
+        )
+    actual = case.run_kernel()
+    expected = case.outputs()
+    # Native vLLM indexes page-table columns with unit stride. Keep the
+    # production input strided while comparing the same logical page IDs.
+    native_args = list(case.launch_args(expected))
+    native_args[2] = case.page_table.contiguous()
     reference.qsa_select_paged_prefill(*native_args)
-    op(*args)
-    for output in (native_args[8], args[8]):
-        if dtype == torch.float8_e4m3fn:
-            assert_upstream_selection(
-                expected, args[4], output, dtype=dtype, head_dim=head_dim
-            )
-        else:
-            assert_selection(expected, args[4], output)
-    assert_native_selection(
-        expected, args[4], args[8], native_args[8], dtype=dtype, head_dim=head_dim
-    )
+    _assert_matches(actual, expected, case)
 
 
-@pytest.mark.parametrize(
-    "rows,context,k",
-    [
-        (1, 4096, 1024),
-        (1, 8192, 2048),
-        (65, 8192, 512),
-        (65, 8192, 1024),
-        (65, 8192, 2048),
-    ],
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(
+    flaggems_vllm.vendor_name not in ("nvidia", "mthreads", "metax", "thead", "hygon"),
+    reason="NVIDIA/MThreads/MetaX wrapper error contract",
 )
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
-def test_native_vllm_topk_dispatch(sm90, monkeypatch, rows, context, k, dtype):
-    # One unsplit chunk: <=64 rows uses native cooperative_topk; 65 rows
-    # uses native persistent_topk, with both additional supported K values.
-    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "512")
-    reference = vllm_reference()
-    monkeypatch.setattr(reference.envs, "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", 512)
-    args = make_inputs((rows,), (context,), k=k, dtype=dtype, query_base=53)
-    expected = torch_logits(*args[:5])
-    native_args = list(args)
-    native_args[8] = torch.empty_like(args[8])
-    reference.qsa_select_paged_prefill(*native_args)
-    op(*args)
-    for output in (native_args[8], args[8]):
-        if dtype == torch.float8_e4m3fn:
-            assert_upstream_selection(expected, args[4], output, dtype=dtype)
-        else:
-            assert_selection(expected, args[4], output)
-    assert_native_selection(
-        expected, args[4], args[8], native_args[8], dtype=dtype, head_dim=128
-    )
-
-
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
-def test_native_vllm_empty_and_select_all(sm90, dtype):
-    reference = vllm_reference()
-    empty = make_inputs((0,), (17,), dtype=dtype, num_heads=3, head_dim=64)
-    assert reference.qsa_select_paged_prefill(*empty) is None
-    assert op(*empty) is None
-    assert empty[8].numel() == 0
-    assert_native_selection(
-        torch_logits(*empty[:5]), empty[4], empty[8], empty[8], dtype=dtype, head_dim=64
-    )
-    args = make_inputs(
-        (5,), (17,), visible=[0, 1, 3, 16, 17], dtype=dtype, num_heads=3, head_dim=64
-    )
-    native_args = list(args)
-    native_args[8] = torch.empty_like(args[8])
-    reference.qsa_select_paged_prefill(*native_args)
-    op(*args)
-    torch.testing.assert_close(
-        args[8].sort().values, native_args[8].sort().values, rtol=0, atol=0
-    )
-    assert_native_selection(
-        torch_logits(*args[:5]),
-        args[4],
-        args[8],
-        native_args[8],
-        dtype=dtype,
-        head_dim=64,
-    )
-
-
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
-@pytest.mark.parametrize(
-    "num_heads,head_dim", [(4, 8), (4, 128), (1, 7), (3, 24), (2, 40)]
-)
-def test_every_autotune_candidate(sm90, dtype, num_heads, head_dim):
-    args = make_inputs(
-        (3, 0, 6),
-        (1025, 16, 1537),
-        query_base=97,
-        dtype=dtype,
-        head_dim=head_dim,
-        num_heads=num_heads,
-    )
-    width = args[2].shape[1] * args[1].shape[1]
-    expected = torch_logits(*args[:5])
-    kernel = op_module._qsa_prefill_score_kernel
-    while not isinstance(kernel, triton.runtime.JITFunction):
-        kernel = kernel.fn
-    configs = flaggems_vllm.runtime.get_tuned_config(
-        "qsa_select_paged_prefill_reuse_score"
-    )
-    assert configs
-    for config in configs:
-        scores = torch.full((args[0].shape[0], width), 12345.0, device="cuda")
-        meta = config.kwargs
-        grid = (
-            args[2].shape[0],
-            triton.cdiv(args[7], meta["TILE_R"]),
-            triton.cdiv(width, meta["BLOCK_N"] * meta["K_TILES"]),
-        )
-        kernel[grid](
-            *args[:5],
-            scores,
-            args[0].stride(0),
-            args[0].stride(1),
-            args[1].stride(0),
-            args[1].stride(1),
-            args[2].stride(0),
-            args[2].stride(1),
-            args[0].shape[0],
-            0,
-            args[7],
-            width,
-            args[2].shape[0],
-            args[1].shape[0],
-            args[2].shape[1],
-            PAGE_SIZE=args[1].shape[1],
-            NUM_HEADS=num_heads,
-            HEAD_DIM=head_dim,
-            IS_FP8=dtype == torch.float8_e4m3fn,
-            **meta,
-            num_warps=config.num_warps,
-            num_stages=config.num_stages,
-        )
-        mask = torch.arange(width, device="cuda")[None, :] < args[4][:, None]
-        fp8 = dtype == torch.float8_e4m3fn
-        torch.testing.assert_close(
-            scores[mask],
-            expected[mask],
-            rtol=1e-3 if fp8 else 2e-4,
-            atol=1e-3 * head_dim**0.5 if fp8 else 2e-3,
-        )
-
-
-def test_workspace_reuse_and_cross_request_chunks(sm90, monkeypatch):
-    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "1")
-    # width 8192 => 32 rows/chunk, splitting both requests and the last chunk.
-    args = make_inputs((39, 34), (4096, 8192), query_base=113)
-    expected = torch_logits(*args[:5])
-    op(*args)
-    assert_selection(expected, args[4], args[8])
-    # The same buffer may contain larger scores from an earlier request.
-    width = args[2].shape[1] * args[1].shape[1]
-    workspace = torch.full((32 * width,), 98765.0, device="cuda")
-    for offset in range(0, args[0].shape[0], 32):
-        count = min(32, args[0].shape[0] - offset)
-        scores = _scores(args, offset, count, workspace)
-        mask = (
-            torch.arange(width, device="cuda")[None, :]
-            < args[4][offset : offset + count, None]
-        )
-        torch.testing.assert_close(
-            scores[mask], expected[offset : offset + count][mask], rtol=2e-4, atol=2e-3
-        )
-
-
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
-@pytest.mark.parametrize("num_heads,head_dim", [(4, 128), (1, 1), (5, 96)])
-def test_empty_and_select_all_do_not_launch_score(
-    sm90, monkeypatch, dtype, num_heads, head_dim
-):
-    def forbidden(*args, **kwargs):
-        raise AssertionError(
-            "score/Top-K must not run for an empty or select-all batch"
-        )
-
-    monkeypatch.setattr(op_module, "_prefill_logits", forbidden)
-    monkeypatch.setattr(op_module, "persistent_topk", forbidden)
-    empty = make_inputs(
-        (0,), (17,), dtype=dtype, num_heads=num_heads, head_dim=head_dim
-    )
-    assert op(*empty) is None
-    args = make_inputs(
-        (5,),
-        (17,),
-        visible=[0, 1, 3, 16, 17],
-        dtype=dtype,
-        num_heads=num_heads,
-        head_dim=head_dim,
-    )
-    op(*args)
-    for row, count in enumerate([0, 1, 3, 16, 17]):
-        torch.testing.assert_close(
-            args[8][row, :count], torch.arange(count, device="cuda", dtype=torch.int32)
-        )
-        assert (args[8][row, count:] == -1).all()
-
-
-@pytest.mark.parametrize("bad_budget", ["-1", "invalid"])
-def test_bad_workspace_budget(sm90, monkeypatch, bad_budget):
-    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", bad_budget)
-    with pytest.raises(ValueError, match="VLLM_SPARSE_INDEXER_MAX_LOGITS_MB"):
-        op(*make_inputs((1,), (1025,)))
-
-
-def test_persistent_topk_workspace_reused_across_chunks(sm90, monkeypatch):
-    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "1")
-    args = make_inputs((39, 34), (4096, 8192), query_base=113)
-    expected = torch_logits(*args[:5])
-    original = op_module.persistent_topk
-    launches = []
-
-    def checked_topk(logits, lengths, output, workspace, *, k, max_seq_len):
-        assert workspace.dtype == torch.uint8
-        assert workspace.numel() == 1024 * 1024
-        assert max_seq_len == logits.shape[1] == 8192
-        assert k == 512
-        launches.append((logits.shape[0], workspace.data_ptr()))
-        return original(
-            logits, lengths, output, workspace, k=k, max_seq_len=max_seq_len
-        )
-
-    monkeypatch.setattr(op_module, "persistent_topk", checked_topk)
-    op(*args)
-    assert [rows for rows, _ in launches] == [32, 32, 9]
-    assert len({pointer for _, pointer in launches}) == 1
-    assert_selection(expected, args[4], args[8])
-
-
 @pytest.mark.parametrize(
     "case",
     [
@@ -440,358 +899,73 @@ def test_persistent_topk_workspace_reused_across_chunks(sm90, monkeypatch):
         "overlap",
     ],
 )
-def test_invalid_contract(sm90, case):
-    args = list(make_inputs((8,), (1025,)))
+@pytest.mark.skipif(
+    flaggems_vllm.device == "npu",
+    reason="CUDA/MUSA/MACA/PPU prefill cases; the Ascend suite is below",
+)
+def test_qsa_select_paged_prefill_invalid_contract(accelerator, case) -> None:
+    inputs = QsaPrefillCase(query_lengths=(8,), compressed_lengths=(1025,))
     error = NotImplementedError
     if case == "dtype":
-        args[0] = args[0].float()
-        args[1] = args[1].float()
+        inputs.q = inputs.q.float()
+        inputs.k_cache = inputs.k_cache.float()
     elif case == "mixed_dtype":
-        args[1] = args[1].to(torch.float8_e4m3fn)
+        inputs.k_cache = inputs.k_cache.to(torch.float8_e4m3fn)
         error = ValueError
     elif case == "heads":
-        args[0] = args[0][:, :0]
+        inputs.q = inputs.q[:, :0]
         error = ValueError
     elif case == "head_dim":
-        args[0] = args[0][..., :0]
-        args[1] = args[1][..., :0]
+        inputs.q = inputs.q[..., :0]
+        inputs.k_cache = inputs.k_cache[..., :0]
         error = ValueError
     elif case == "cache_dim":
-        args[1] = args[1][..., :64]
+        inputs.k_cache = inputs.k_cache[..., :64]
     elif case == "dim_stride":
-        args[0] = torch.empty((8, 4, 256), device="cuda", dtype=torch.bfloat16)[
+        inputs.q = torch.empty((8, 4, 256), device=cfg.device, dtype=torch.bfloat16)[
             ..., ::2
         ]
     elif case == "output_stride":
-        args[8] = torch.empty((8, 1024), device="cuda", dtype=torch.int32)[:, ::2]
+        inputs.block_indices = torch.empty(
+            (8, 1024), device=cfg.device, dtype=torch.int32
+        )[:, ::2]
     elif case == "visible_dtype":
-        args[4] = args[4].long()
+        inputs.visible_blocks = inputs.visible_blocks.long()
         error = ValueError
     elif case == "ratio":
-        args[6] = 0
+        inputs.compress_ratio = 0
         error = ValueError
     elif case == "k":
-        args[5] = 256 * args[6]
+        inputs.token_topk = 256 * inputs.compress_ratio
     elif case == "grad":
-        args[0].requires_grad_(True)
+        inputs.q.requires_grad_(True)
     elif case == "overlap":
-        args[4] = args[8].view(-1)[:8]
+        inputs.visible_blocks = inputs.block_indices.view(-1)[:8]
         error = ValueError
     with pytest.raises(error):
-        op(*args)
+        flaggems_vllm.qsa_select_paged_prefill(*inputs.launch_args())
 
 
-def test_cpu_is_explicitly_unsupported(sm90):
-    with pytest.raises(NotImplementedError, match="NVIDIA CUDA SM90"):
-        op(*make_inputs((1,), (17,), device="cpu"))
+def _ppu_device_capability(cls, device_id=0):
+    from vllm.platforms.interface import DeviceCapability
+
+    major, minor = torch.cuda.get_device_capability(device_id)
+    return DeviceCapability(major=major, minor=minor)
 
 
-def test_top_level_export():
-    if flaggems_vllm.vendor_name == "ascend":
-        # The Ascend implementation is registered through
-        # runtime.replace_customized_ops, so it shadows the generic module.
-        assert op is not op_module.qsa_select_paged_prefill
-        assert op.__module__.endswith("_ascend.ops.qsa_select_paged_prefill")
-    else:
-        assert op is op_module.qsa_select_paged_prefill
-    # flag_gems' operator table is absent on backends that never register ops
-    assert "qsa_select_paged_prefill" not in dict(
-        getattr(flaggems_vllm, "_FULL_CONFIG", {})
-    )
+@pytest.fixture
+def _ppu_caps():
+    if flaggems_vllm.vendor_name != "thead":
+        yield
+        return
+    from vllm.platforms import current_platform
 
-
-def test_against_pinned_vllm(sm90, monkeypatch):
-    reference = vllm_reference()
-    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "1")
-    # Also handle a vLLM build that has already cached its environment registry.
-    monkeypatch.setattr(reference.envs, "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", 1)
-    args = make_inputs((39, 34), (4096, 8192), query_base=113)
-    expected = torch_logits(*args[:5])
-    vllm_output = torch.empty_like(args[8])
-    vllm_args = list(args)
-    vllm_args[8] = vllm_output
-    reference.qsa_select_paged_prefill(*vllm_args)
-    op(*args)
-    assert_selection(expected, args[4], vllm_output)
-    assert_selection(expected, args[4], args[8])
-    assert_native_selection(
-        expected,
-        args[4],
-        args[8],
-        vllm_output,
-        dtype=args[0].dtype,
-        head_dim=args[0].shape[2],
-    )
-
-
-@pytest.mark.parametrize("seq_len_slack", [0, 1792])
-@pytest.mark.parametrize("force_chunk", [False, True])
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
-def test_upstream_prefill_scenarios(
-    sm90, monkeypatch, seq_len_slack, force_chunk, dtype
-):
-    monkeypatch.setenv(
-        "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "0" if force_chunk else "512"
-    )
-    args = make_upstream_prefill_inputs(seq_len_slack=seq_len_slack, dtype=dtype)
-    expected = upstream_torch_logits(*args[:5])
-    chunks = []
-    score = op_module._prefill_logits
-
-    def checked_score(*score_args, **score_kwargs):
-        logits = score(*score_args, **score_kwargs)
-        width, offset, count = score_args[-3:]
-        chunks.append((width, offset, count))
-        mask = (
-            torch.arange(width, device=args[0].device)[None, :]
-            < args[4][offset : offset + count, None]
-        )
-        torch.testing.assert_close(
-            logits[mask],
-            expected[offset : offset + count, :width][mask],
-            rtol=1e-3 if dtype == torch.float8_e4m3fn else 2e-4,
-            atol=1e-3 * 128**0.5 if dtype == torch.float8_e4m3fn else 2e-3,
-        )
-        return logits
-
-    monkeypatch.setattr(op_module, "_prefill_logits", checked_score)
-    op(*args)
-    # slack=0 clips inside a page: 1280 % 24 != 0. With slack=1792 the
-    # max_seq_len bound exceeds the 1536-column page-table capacity.
-    expected_width = 1280 if seq_len_slack == 0 else 1536
-    expected_chunks = (
-        [(expected_width, row, 1) for row in range(36)]
-        if force_chunk
-        else [(expected_width, 0, 36)]
-    )
-    assert chunks == expected_chunks
-    assert_upstream_selection(expected, args[4], args[8], dtype=dtype)
-
-
-@pytest.mark.parametrize("seq_len_slack", [0, 1792])
-@pytest.mark.parametrize("force_chunk", [False, True])
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
-def test_upstream_prefill_against_vllm(
-    sm90, monkeypatch, seq_len_slack, force_chunk, dtype
-):
-    reference = vllm_reference()
-    budget = 0 if force_chunk else 512
-    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", str(budget))
-    monkeypatch.setattr(reference.envs, "VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", budget)
-    args = make_upstream_prefill_inputs(seq_len_slack=seq_len_slack, dtype=dtype)
-    expected = upstream_torch_logits(*args[:5])
-    baseline_args = list(args)
-    baseline_args[8] = torch.empty_like(args[8])
-    reference.qsa_select_paged_prefill(*baseline_args)
-    op(*args)
-    assert_native_selection(
-        expected, args[4], args[8], baseline_args[8], dtype=dtype, head_dim=128
-    )
-    assert_upstream_selection(expected, args[4], baseline_args[8], dtype=dtype)
-    assert_upstream_selection(expected, args[4], args[8], dtype=dtype)
-    if dtype == torch.bfloat16:
-        torch.testing.assert_close(
-            args[8].sort().values, baseline_args[8].sort().values, rtol=0, atol=0
-        )
-
-
-@pytest.mark.parametrize("decode_query_len", [1, 2, 3, 4])
-@pytest.mark.parametrize("compare_vllm", [False, True], ids=["torch", "vllm"])
-def test_upstream_split_prefill(sm90, decode_query_len, compare_vllm):
-    reference = vllm_reference() if compare_vllm else None
-    args = make_upstream_split_prefill_inputs(decode_query_len)
-    expected = upstream_torch_logits(*args[:5])
-    op(*args)
-    assert_upstream_selection(expected, args[4], args[8], dtype=torch.bfloat16)
-    if reference is not None:
-        baseline_args = list(args)
-        baseline_args[8] = torch.empty_like(args[8])
-        reference.qsa_select_paged_prefill(*baseline_args)
-        assert_native_selection(
-            expected,
-            args[4],
-            args[8],
-            baseline_args[8],
-            dtype=torch.bfloat16,
-            head_dim=128,
-        )
-        assert_upstream_selection(
-            expected, args[4], baseline_args[8], dtype=torch.bfloat16
-        )
-        torch.testing.assert_close(
-            args[8].sort().values, baseline_args[8].sort().values, rtol=0, atol=0
-        )
-
-
-@pytest.mark.parametrize("compare_vllm", [False, True], ids=["torch", "vllm"])
-def test_upstream_no_complete_blocks_dim8(sm90, compare_vllm):
-    reference = vllm_reference() if compare_vllm else None
-    args = make_upstream_no_complete_blocks_inputs()
-    assert op(*args) is None
-    torch.testing.assert_close(args[8], torch.full_like(args[8], -1), rtol=0, atol=0)
-    if reference is not None:
-        baseline_args = list(args)
-        baseline_args[8] = torch.empty_like(args[8])
-        reference.qsa_select_paged_prefill(*baseline_args)
-        torch.testing.assert_close(args[8], baseline_args[8], rtol=0, atol=0)
-        assert_native_selection(
-            torch_logits(*args[:5]),
-            args[4],
-            args[8],
-            baseline_args[8],
-            dtype=torch.bfloat16,
-            head_dim=8,
-        )
-
-
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
-def test_dim8_scored_selection(sm90, dtype):
-    # D=8 must also work when the score and existing Top-K paths are necessary.
-    args = make_inputs((7,), (1025,), dtype=dtype, head_dim=8)
-    op(*args)
-    assert_selection(
-        torch_logits(*args[:5]),
-        args[4],
-        args[8],
-        rtol=1e-3 if dtype == torch.float8_e4m3fn else 2e-4,
-        atol=1e-3 * 8**0.5 if dtype == torch.float8_e4m3fn else 2e-3,
-    )
-
-
-def test_noncurrent_cuda_device(sm90):
-    if torch.cuda.device_count() < 2 or torch.cuda.get_device_capability(1) != (9, 0):
-        pytest.skip("a second SM90 device is needed for device-guard validation")
-    previous = torch.cuda.current_device()
-    args = make_inputs((5,), (1025,), device="cuda:1")
-    op(*args)
-    assert torch.cuda.current_device() == previous
-    assert_selection(torch_logits(*args[:5]), args[4], args[8])
-
-
-# Production integration gates deliberately call the official public export.
-# Historical trial modules are references only; they never replace this binding.
-
-
-@pytest.mark.parametrize(
-    "dtype", [torch.bfloat16, torch.float8_e4m3fn], ids=["bf16", "fp8"]
-)
-def test_score_cache_separates_runtime_rows(sm90, dtype):
-    # Same pointers/strides/dtypes/width, distinct existing num_rows tuner keys.
-    # Exercise the real entry miss/hit paths without changing JIT specialization.
-    args = make_inputs((81,), (1025,), query_base=97, dtype=dtype, padded=True)
-    width = 1088
-    expected = torch_logits(*args[:5], width=width)
-    workspace = torch.empty((64, width), device=args[0].device, dtype=torch.float32)
-    entry = (
-        op_module._qsa_prefill_fp8_store_score_kernel
-        if dtype == torch.float8_e4m3fn
-        else op_module._qsa_prefill_score_kernel
-    )
-    cache = entry.kernel_cache[torch.cuda.current_device()]
-    saved = dict(cache)
-    cache.clear()
-    keys = []
-    try:
-        for offset, count in ((0, 64), (64, 17), (0, 64)):
-            actual = op_module._prefill_logits(
-                *args[:5], workspace, args[7], width, offset, count
-            )
-            mask = (
-                torch.arange(width, device=args[0].device)[None, :]
-                < args[4][offset : offset + count, None]
-            )
-            torch.testing.assert_close(
-                actual[mask],
-                expected[offset : offset + count][mask],
-                rtol=1e-3 if dtype == torch.float8_e4m3fn else 2e-4,
-                atol=1e-3 * 128**0.5 if dtype == torch.float8_e4m3fn else 2e-3,
-            )
-            keys.append(set(cache))
-        assert len(keys[0]) == 1
-        assert len(keys[1]) == 2 and keys[0] < keys[1]
-        assert keys[2] == keys[1]
-        assert op is op_module.qsa_select_paged_prefill
-    finally:
-        cache.clear()
-        cache.update(saved)
-
-
-def test_fp8_store_production_dispatch_and_canaries(sm90, monkeypatch):
-    # The real production launcher must choose only eligible buffers. Metadata
-    # includes all tail residues, zero-visible rows and chunk offsets.
-    for dtype, width, shift, expected_route in (
-        (torch.float8_e4m3fn, 1088, 0, "fp8"),
-        (torch.float8_e4m3fn, 1088, 1, "original"),
-        (torch.float8_e4m3fn, 1089, 0, "original"),
-        (torch.bfloat16, 1088, 0, "original"),
+    with patch.object(
+        type(current_platform),
+        "get_device_capability",
+        classmethod(_ppu_device_capability),
     ):
-        args = make_inputs(
-            (17,),
-            (1025,),
-            dtype=dtype,
-            padded=True,
-            visible=[
-                0,
-                1,
-                2,
-                3,
-                4,
-                5,
-                511,
-                512,
-                513,
-                514,
-                515,
-                1021,
-                1022,
-                1023,
-                1024,
-                1025,
-                1025,
-            ],
-            query_base=97,
-        )
-        expected = torch_logits(*args[:5], width=width)
-        routes = []
-
-        class Capture:
-            def __init__(self, entry, route):
-                self.entry, self.route = entry, route
-
-            def __getitem__(self, grid):
-                routes.append(self.route)
-                return self.entry[grid]
-
-        with monkeypatch.context() as patcher:
-            for name, route in (
-                ("_qsa_prefill_score_kernel", "original"),
-                ("_qsa_prefill_fp8_store_score_kernel", "fp8"),
-                ("_qsa_prefill_compact_score_kernel", "compact"),
-            ):
-                patcher.setattr(
-                    op_module, name, Capture(getattr(op_module, name), route)
-                )
-            for offset, count in ((0, 17), (1, 15), (16, 1)):
-                backing = torch.full((count * width + 32,), 12345.0, device="cuda")
-                start = 16 + shift
-                workspace = backing[start : start + count * width].view(count, width)
-                actual = op_module._prefill_logits(
-                    *args[:5], workspace, args[7], width, offset, count
-                )
-                mask = (
-                    torch.arange(width, device="cuda")[None, :]
-                    < args[4][offset : offset + count, None]
-                )
-                torch.testing.assert_close(
-                    actual[mask],
-                    expected[offset : offset + count][mask],
-                    rtol=1e-3 if dtype == torch.float8_e4m3fn else 2e-4,
-                    atol=1e-3 * 128**0.5 if dtype == torch.float8_e4m3fn else 2e-3,
-                )
-                assert (actual[~mask] == 12345.0).all()
-                assert (backing[:start] == 12345.0).all()
-                assert (backing[start + count * width :] == 12345.0).all()
-            assert routes == [expected_route] * 3
+        yield
 
 
 # ---------------------------------------------------------------------------
@@ -972,6 +1146,7 @@ def test_ascend_prefill_narrow_width(contexts):
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
 def test_ascend_prefill_910b_fast_path_width(int8):
@@ -981,6 +1156,7 @@ def test_ascend_prefill_910b_fast_path_width(int8):
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("dql", [2, 4])
 def test_ascend_prefill_multi_token_requests(dql):
@@ -989,6 +1165,7 @@ def test_ascend_prefill_multi_token_requests(dql):
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize(
     "contexts,dql", [((4096,), 16), ((2048, 1536), 17), ((1024,), 33)]
@@ -1011,6 +1188,7 @@ def test_ascend_prefill_grouped_rows(contexts, dql, int8):
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_grouped_skips_owners(monkeypatch):
     """A single-chunk grouped call must not build the owners buffer."""
@@ -1033,6 +1211,7 @@ def test_ascend_prefill_grouped_skips_owners(monkeypatch):
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_grouped_rows_nonzero_start():
     # Packed q/visible/output are zero-based while query_start_loc may start
@@ -1045,6 +1224,7 @@ def test_ascend_prefill_grouped_rows_nonzero_start():
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_radix_topk_workspace(monkeypatch):
     # persistent_topk's radix route batches rows by workspace capacity and does
@@ -1056,6 +1236,7 @@ def test_ascend_prefill_radix_topk_workspace(monkeypatch):
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_underfilled_and_mixed_rows():
     # visible <= block_topk rows must select everything; 0 selects nothing.
@@ -1073,6 +1254,7 @@ def test_ascend_prefill_underfilled_and_mixed_rows():
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], out)
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("k_cfg", [(4096, 4), (8192, 4)])
 def test_ascend_prefill_other_block_topk(k_cfg):
@@ -1093,6 +1275,7 @@ def test_ascend_prefill_other_block_topk(k_cfg):
     )
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_empty_batch():
     args, _ = ascend_make_inputs((1024,), seed=13)
@@ -1104,6 +1287,7 @@ def test_ascend_prefill_empty_batch():
     assert op(*args) is None
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize(
     "case, error",
@@ -1145,6 +1329,7 @@ def test_ascend_prefill_invalid_contract(case, error):
         op(*args)
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_topk_fallback(monkeypatch):
     # FlagTree builds without the TLE ranges kernel set _TLE_TOPK_OK=False and
@@ -1164,6 +1349,7 @@ def test_ascend_prefill_topk_fallback(monkeypatch):
     assert_ascend_selection(scores, args[4], out)
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("num_heads", [8, 20, 64])
 def test_ascend_prefill_general_heads(num_heads):
@@ -1174,6 +1360,7 @@ def test_ascend_prefill_general_heads(num_heads):
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
 def test_ascend_prefill_generic_block_n(monkeypatch, int8):
@@ -1193,6 +1380,7 @@ def test_ascend_prefill_generic_block_n(monkeypatch, int8):
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("bad_budget", ["-1", "invalid"])
 def test_ascend_prefill_bad_logits_budget(monkeypatch, bad_budget):
@@ -1202,6 +1390,7 @@ def test_ascend_prefill_bad_logits_budget(monkeypatch, bad_budget):
         op(*args)
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_int64_metadata():
     # The contract accepts int32/int64 metadata; the kernel must honour both.
@@ -1215,6 +1404,7 @@ def test_ascend_prefill_int64_metadata():
     )
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize(
     "contexts, dql", [((2048, 1024), 1), ((4096,), 2)], ids=["dql1", "dql2"]
@@ -1227,6 +1417,35 @@ def test_ascend_prefill_int8(contexts, dql):
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_int8_grouped_chunks(monkeypatch):
+    # Long int8 requests use the grouped tile, which reads the pre-scaled q by
+    # packed (absolute) row: a chunked call must scale its own slice, or every
+    # chunk past the first scores garbage rows.
+    args, capacity = ascend_make_inputs([1024] * 8, dql=1024, int8=True, seed=71)
+    assert op(*args) is None
+    expected = args[8].clone()
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], expected)
+
+    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "1")
+    args = list(args)
+    args[8].fill_(-1)
+    assert op(*args) is None
+    scores = ascend_reference_scores(tuple(args), capacity)
+    assert_ascend_selection(scores, args[4], args[8])
+    # int8 scores tie exactly, so chunks may pick a different (equally optimal)
+    # index set; the captured score mass is the contract.
+    assert (args[8] >= 0).sum(dim=1).equal((expected >= 0).sum(dim=1))
+    for row in range(args[8].shape[0]):
+        got = scores[row][args[8][row][args[8][row] >= 0].long()]
+        want = scores[row][expected[row][expected[row] >= 0].long()]
+        assert abs(float(got.sum()) - float(want.sum())) <= max(
+            1e-6, 1e-5 * float(want.sum())
+        ), row
+
+
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_int8_underfilled():
     # Mixed short rows: visible <= block_topk selects everything, 0 selects
@@ -1241,6 +1460,7 @@ def test_ascend_prefill_int8_underfilled():
     assert counts == [min(n, _ASCEND_BLOCK_TOPK) for n in visible]
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
 @pytest.mark.parametrize("fallback", [False, True], ids=["tle", "persistent"])
@@ -1268,6 +1488,7 @@ def test_ascend_prefill_multi_chunk(monkeypatch, int8, fallback):
     assert torch.equal(args[8], expected)
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
 def test_ascend_prefill_select_all_skips_score(monkeypatch, int8):
@@ -1291,6 +1512,7 @@ def test_ascend_prefill_select_all_skips_score(monkeypatch, int8):
     assert torch.equal(args[8], expected)
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_scale_must_be_on_device():
     for index in (10, 11):
@@ -1301,6 +1523,7 @@ def test_ascend_prefill_scale_must_be_on_device():
             op(*args)
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_scratch_cache_bounded(monkeypatch):
     module = import_module(
@@ -1323,6 +1546,7 @@ def test_ascend_prefill_scratch_cache_bounded(monkeypatch):
         module._scratch_reset()
 
 
+@pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_two_streams_do_not_share_scratch():
     if not hasattr(torch.npu, "Stream"):
@@ -1347,3 +1571,23 @@ def test_ascend_prefill_two_streams_do_not_share_scratch():
         torch.npu.synchronize()
         assert torch.equal(args1[8], expected1)
         assert torch.equal(args2[8], expected2)
+
+
+_VENDOR_PREFILL_MODULES = {
+    "ascend": "_ascend.ops.qsa_select_paged_prefill",
+    "hygon": "_hygon.ops.qsa_select_paged_prefill",
+    "metax": "_metax.ops.qsa_select_paged_prefill",
+}
+
+
+@pytest.mark.qsa_select_paged_prefill
+def test_top_level_export():
+    expected = _VENDOR_PREFILL_MODULES.get(flaggems_vllm.vendor_name)
+    if expected:
+        assert op is not op_module.qsa_select_paged_prefill
+        assert op.__module__.endswith(expected)
+    else:
+        assert op is op_module.qsa_select_paged_prefill
+    assert "qsa_select_paged_prefill" not in dict(
+        getattr(flaggems_vllm, "_FULL_CONFIG", {})
+    )

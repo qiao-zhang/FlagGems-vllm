@@ -1883,19 +1883,63 @@ def _ascend_topk_seg_merge_kernel(
         l2 = tl.minimum(TOPK, tl.maximum(row_len - 2 * SEG_LEN, 0))
         l3 = tl.minimum(TOPK, tl.maximum(row_len - 3 * SEG_LEN, 0))
         got_a = _merge4_exhaust(in_t, base + SEGS * 2 * TOPK, 4, l0, l1, l2, l3, TOPK)
-        # Final: SA + ways 4..SEGS-1.
-        view = tle.dsa.subview(in_ub, [0], [2 * TOPK], [1])
-        tle.dsa.copy(base + SEGS * 2 * TOPK + tl.arange(0, 2 * TOPK), view, [2 * TOPK])
-        for w in tl.static_range(4, 8):
-            if w < SEGS:
-                view = tle.dsa.subview(in_ub, [(w - 3) * 2 * TOPK], [2 * TOPK], [1])
+        if SEGS >= 8:
+            # Eight ways: a 4-way merge holds four streams, so the second
+            # level needs its own slot (SB) and the final is a 2-way merge.
+            # Feeding SA + ways 4..7 into one 4-way merge silently drops part
+            # of the eighth stream (the bug that used to rule eight out).
+            for w in tl.static_range(4, 8):
+                view = tle.dsa.subview(in_ub, [(w - 4) * 2 * TOPK], [2 * TOPK], [1])
                 tle.dsa.copy(
                     base + w * 2 * TOPK + tl.arange(0, 2 * TOPK), view, [2 * TOPK]
                 )
-        l1 = tl.minimum(TOPK, tl.maximum(row_len - 4 * SEG_LEN, 0)) if SEGS > 4 else 0
-        l2 = tl.minimum(TOPK, tl.maximum(row_len - 5 * SEG_LEN, 0)) if SEGS > 5 else 0
-        l3 = tl.minimum(TOPK, tl.maximum(row_len - 6 * SEG_LEN, 0)) if SEGS > 6 else 0
-        _merge4_exhaust(in_t, base, 1 + (SEGS - 4), got_a, l1, l2, l3, TOPK)
+            l4 = tl.minimum(TOPK, tl.maximum(row_len - 4 * SEG_LEN, 0))
+            l5 = tl.minimum(TOPK, tl.maximum(row_len - 5 * SEG_LEN, 0))
+            l6 = tl.minimum(TOPK, tl.maximum(row_len - 6 * SEG_LEN, 0))
+            l7 = tl.minimum(TOPK, tl.maximum(row_len - 7 * SEG_LEN, 0))
+            got_b = _merge4_exhaust(
+                in_t, base + (SEGS + 1) * 2 * TOPK, 4, l4, l5, l6, l7, TOPK
+            )
+            view = tle.dsa.subview(in_ub, [0], [2 * TOPK], [1])
+            tle.dsa.copy(
+                base + SEGS * 2 * TOPK + tl.arange(0, 2 * TOPK), view, [2 * TOPK]
+            )
+            view = tle.dsa.subview(in_ub, [2 * TOPK], [2 * TOPK], [1])
+            tle.dsa.copy(
+                base + (SEGS + 1) * 2 * TOPK + tl.arange(0, 2 * TOPK),
+                view,
+                [2 * TOPK],
+            )
+            z = tl.zeros([], dtype=tl.int32)
+            _merge4_exhaust(in_t, base, 2, got_a, got_b, z, z, TOPK)
+        else:
+            # Final: SA + ways 4..SEGS-1.
+            view = tle.dsa.subview(in_ub, [0], [2 * TOPK], [1])
+            tle.dsa.copy(
+                base + SEGS * 2 * TOPK + tl.arange(0, 2 * TOPK), view, [2 * TOPK]
+            )
+            for w in tl.static_range(4, 8):
+                if w < SEGS:
+                    view = tle.dsa.subview(in_ub, [(w - 3) * 2 * TOPK], [2 * TOPK], [1])
+                    tle.dsa.copy(
+                        base + w * 2 * TOPK + tl.arange(0, 2 * TOPK), view, [2 * TOPK]
+                    )
+            l1 = (
+                tl.minimum(TOPK, tl.maximum(row_len - 4 * SEG_LEN, 0))
+                if SEGS > 4
+                else 0
+            )
+            l2 = (
+                tl.minimum(TOPK, tl.maximum(row_len - 5 * SEG_LEN, 0))
+                if SEGS > 5
+                else 0
+            )
+            l3 = (
+                tl.minimum(TOPK, tl.maximum(row_len - 6 * SEG_LEN, 0))
+                if SEGS > 6
+                else 0
+            )
+            _merge4_exhaust(in_t, base, 1 + (SEGS - 4), got_a, l1, l2, l3, TOPK)
     s_ub = tle.dsa.alloc([2 * TOPK], dtype=tl.float32, mem_addr_space=tle.dsa.ascend.UB)
     tle.dsa.copy(base + tl.arange(0, 2 * TOPK), s_ub, [2 * TOPK])
     dval = tl.zeros([TOPK], dtype=tl.float32)
@@ -2107,17 +2151,34 @@ def _run_rowsort_route(
     )
 
 
+def segsort_plan(vocab_size):
+    """``(seg_len, segs)`` for one row's vocabulary.
+
+    ``seg_len`` is the smallest power of two (>= ``SEGSORT_SEG``) that keeps the
+    segment count at four: four ways fit one 4-way merge level, so the extra
+    padding a wider segment costs (``segs * seg_len`` elements, all of them
+    sorted) is smaller than a second merge level.  Widths just past a multiple
+    of 4096 gain the most: 8213 columns cut into 5 x 2048 need two levels,
+    3 x 4096 need one, same sorted volume.
+
+    Capped at 4096: an 8192-wide segment needs ``SEG_LEN * SORT_TMP_MUL`` of UB
+    scratch, which overflows and silently drops the call to the radix fallback
+    (long100k went 0.97 -> 0.03 at 29760 columns).  Wider vocabularies keep
+    4096-wide segments and pay a third merge level instead.
+    """
+    seg_len = SEGSORT_SEG
+    while seg_len < 4096 and 4 * seg_len < vocab_size:
+        seg_len *= 2
+    return seg_len, triton.cdiv(vocab_size, seg_len)
+
+
 def _run_segsort_route(
     logits, row_starts, row_ends, indices, num_rows, stride0, top_k, vocab_size
 ):
-    # SEG_LEN keeps the segment count at <= 8 (two merge levels max) and
-    # pow2 (tl.arange): 2048-wide sorts are the sort_1d_pack sweet spot;
-    # wider vocabularies switch to 4096-wide segments.
-    seg_len = SEGSORT_SEG if vocab_size <= 8 * SEGSORT_SEG else 2 * SEGSORT_SEG
-    segs = triton.cdiv(vocab_size, seg_len)
-    # One scratch slot (SA) appended after the raw ways for the second
-    # merge level when SEGS > 4.
-    slots = segs + (1 if segs > 4 else 0)
+    seg_len, segs = segsort_plan(vocab_size)
+    # Scratch slots after the raw ways: one (SA) for the second merge level
+    # of 5..7 ways, two (SA, SB) when eight ways need a third level.
+    slots = segs + (2 if segs >= 8 else 1 if segs > 4 else 0)
     padw = segs * seg_len
     pad_rows = min(2, num_rows)
     pad = torch.empty((pad_rows, padw), device=logits.device, dtype=torch.float32)

@@ -1539,6 +1539,12 @@ def persistent_topk(
     ws = workspace.view(torch.int32)
     per_row_slots = _HIST_SLOTS + 6 + 4 * G + 2
     Bmax = max(1, ws.numel() // per_row_slots)
+    # ``_radix_hist_hist`` launches ``(Bmax, G)`` blocks and the NPU caps
+    # ``coreDim`` at 65535; a workspace sized for a wide prefill chunk would
+    # otherwise request ~1.8e5 blocks.  Batching the rows more finely keeps the
+    # grid legal and leaves the result unchanged (the loop below already walks
+    # the rows Bmax at a time).
+    Bmax = min(Bmax, max(1, 65535 // G))
     hist_r = ws.narrow(0, 0, Bmax * _HIST_SLOTS)
     t1_r = ws.narrow(0, Bmax * _HIST_SLOTS, Bmax)
     f1_r = ws.narrow(0, Bmax * _HIST_SLOTS + Bmax, Bmax)
@@ -1566,14 +1572,19 @@ def persistent_topk(
         base_b = base_r[:b]
         found_b = found_r[:b]
         hist_slots = b * _HIST_SLOTS
+        # The workspace batches the rows; every kernel below must see its
+        # own slice (this route used to assume a single batch).
+        logits_b = logits[b_start : b_start + b]
+        seq_b = seq_lens[b_start : b_start + b]
+        out_b = output[b_start : b_start + b]
 
         # step 1: hist (top-11 bits) -> threshold t1 / cumulative f1
         _radix_hist_clear[((hist_slots + _BLOCK - 1) // _BLOCK,)](
             hist_b, hist_slots, BLOCK=_BLOCK
         )
         _radix_hist_hist[(b, G)](
-            logits,
-            seq_lens,
+            logits_b,
+            seq_b,
             hist_b,
             t1b,
             t2b,
@@ -1598,8 +1609,8 @@ def persistent_topk(
             hist_b, hist_slots, BLOCK=_BLOCK
         )
         _radix_hist_hist[(b, G)](
-            logits,
-            seq_lens,
+            logits_b,
+            seq_b,
             hist_b,
             t1b,
             t2b,
@@ -1624,8 +1635,8 @@ def persistent_topk(
             hist_b, hist_slots, BLOCK=_BLOCK
         )
         _radix_hist_hist[(b, G)](
-            logits,
-            seq_lens,
+            logits_b,
+            seq_b,
             hist_b,
             t1b,
             t2b,
@@ -1647,13 +1658,13 @@ def persistent_topk(
 
         # output: count (guaranteed/final) -> prefix -> two light writes
         _radix_hist_count[(b, G)](
-            logits, seq_lens, cnt_b, t1b, t2b, t3b, stride, next_n, k, BLOCK=_BLOCK, G=G
+            logits_b, seq_b, cnt_b, t1b, t2b, t3b, stride, next_n, k, BLOCK=_BLOCK, G=G
         )
         _radix_hist_prefix[(b,)](cnt_b, base_b, found_b, G=G, BLOCK=_BLOCK)
         _radix_hist_write_guar[(b, G)](
-            logits,
-            seq_lens,
-            output,
+            logits_b,
+            seq_b,
+            out_b,
             base_b,
             t1b,
             t2b,
@@ -1665,9 +1676,9 @@ def persistent_topk(
             G=G,
         )
         _radix_hist_write_final[(b, G)](
-            logits,
-            seq_lens,
-            output,
+            logits_b,
+            seq_b,
+            out_b,
             base_b,
             found_b,
             t1b,
