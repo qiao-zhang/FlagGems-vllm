@@ -198,6 +198,11 @@ def _qsa_segsort_exact(columns: int) -> bool:
 # -5%: each program's DMA stalls overlap across waves.
 _SCORE_STAGES = 1
 _SCORE_UNROLL = 4
+# The per-row kernel has one dot per iteration, so wide rows like a deeper
+# unroll while narrow ones do not: UNROLL 8 vs 4 on budget_exact int8 measures
+# 0.721 vs 0.713, but compact (1025 columns) drops 0.963 -> 0.832 and
+# first_chunk (4096 columns, 16k rows) 0.871 -> 0.802.  Use 8 only from 8k up.
+_SCORE_UNROLL_ROWS_WIDE = 8
 _SCORE_NUM_WARPS = 4
 _SCORE_WAVES = 2
 _SCORE_MAX_PROGRAMS = 40
@@ -935,7 +940,7 @@ def _score(
         BLOCK_H=block_h,
         WITH_SCALE=with_scale,
         STAGES=_SCORE_STAGES,
-        UNROLL=_SCORE_UNROLL,
+        UNROLL=_SCORE_UNROLL_ROWS_WIDE if width >= 8192 else _SCORE_UNROLL,
         IDENTITY_OWNERS=identity_owners,
         num_warps=_SCORE_NUM_WARPS,
     )
