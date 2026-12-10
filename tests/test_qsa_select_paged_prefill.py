@@ -1591,3 +1591,66 @@ def test_top_level_export():
     assert "qsa_select_paged_prefill" not in dict(
         getattr(flaggems_vllm, "_FULL_CONFIG", {})
     )
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_int8_exact_dot_cancellation():
+    # Ranking inversion guard for the int8 contract (`int32 dot -> fp32
+    # scale`).  Head 0 sees q = [127, 126]; one candidate column has
+    # k = [-126, 127] (dot exactly 0) and another k = [1, -1] (dot 1, so
+    # 0.01 after scaling).  A path that folds q_scale into fp16 q rounds
+    # 127*0.01 to 1.2705 / 1.261 and the "zero" candidate scores 0.0303,
+    # overtaking the 0.01 one and displacing it at the k=512 boundary.
+    # Eight long requests keep the packed (grouped) score tile in play, which
+    # is exactly the path a pre-dequantised fp16 variant would use.
+    args, capacity = ascend_make_inputs([1025] * 8, dql=300, int8=True, seed=63)
+    q, k_cache, table, visible = args[0], args[1], args[2], args[4]
+    q_scale, k_scale = args[10], args[11]
+    page_size = k_cache.shape[1]
+
+    def column(col: int, k0: int, k1: int, scale: float) -> None:
+        page = int(table[0, col // page_size])
+        k_cache[page, col % page_size, 0, :] = 0
+        k_cache[page, col % page_size, 0, 0] = k0
+        k_cache[page, col % page_size, 0, 1] = k1
+        k_scale[page, col % page_size, 0] = scale
+
+    q.fill_(0)
+    q_scale.fill_(0)
+    q[0, 0, 0], q[0, 0, 1] = 127, 126
+    q_scale[0, 0] = 0.01
+    for col in range(511):  # well above the boundary
+        column(col, 2, -2, 1.0)
+    column(511, -126, 127, 1.0)  # exact score 0
+    column(512, 1, -1, 1.0)  # exact score 0.01
+    for col in range(513, 1025):  # strictly between 0 and 0.01
+        column(col, 1, -1, 0.5)
+
+    out = args[8]
+    out.fill_(-1)
+    assert op(*args) is None
+    got = set(out[0][out[0] >= 0].tolist())
+    assert len(got) == _ASCEND_BLOCK_TOPK
+    # By construction the top-512 is the 511 high columns plus B; A (exact 0)
+    # only enters if the score of the cancelling dot is perturbed.
+    assert set(range(511)) <= got
+    assert 512 in got and 511 not in got  # B (0.01) must beat A (0)
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_int8_extreme_scales():
+    # The int8 contract is an exact int32 dot followed by an fp32 dequant, so
+    # the scales themselves are fp16 but their *products with q* may leave the
+    # fp16 range: 127 * 1024 = 130048 > 65504 turns inf in fp16, and 127 * 1e-4
+    # collapses to subnormals.  A pre-dequantised fp16 path loses those rows.
+    args, capacity = ascend_make_inputs((4096, 2048), dql=8, int8=True, seed=61)
+    q_scale, k_scale = args[10], args[11]
+    heads = q_scale.shape[1]
+    q_scale[0, :] = torch.tensor(
+        [1024.0, 1e-4, 1.0, 0.5][:heads], dtype=q_scale.dtype, device=q_scale.device
+    )
+    k_scale[0, :, :] = 1e-3
+    assert op(*args) is None
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])

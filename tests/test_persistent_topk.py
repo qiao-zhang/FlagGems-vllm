@@ -23,7 +23,7 @@ import flaggems_vllm
 from . import conftest as cfg
 
 # Bind the top-level entry: on vendor backends with a specialized
-# implementation (e.g. _hygon/fused), flaggems_vllm.persistent_topk is the
+# implementation (e.g. _hygon/ops), flaggems_vllm.persistent_topk is the
 # vendor version (replaced at import time); on NVIDIA it is the generic one.
 persistent_topk = flaggems_vllm.persistent_topk
 
@@ -416,3 +416,49 @@ def test_persistent_topk_data_distributions(lengths_list, dist):
     vals_g = _selected_values(logits, indices)
     vals_t = _selected_values(logits, ref)
     torch.testing.assert_close(vals_g, vals_t, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.persistent_topk
+@torch.inference_mode()
+def test_persistent_topk_mtp_batches_keep_row_phase(monkeypatch):
+    """Radix batching must keep the MTP phase of the *global* row.
+
+    ``next_n > 1`` derives a row's effective length as
+    ``raw - next_n + (row % next_n) + 1``.  The radix route walks the rows
+    ``Bmax`` at a time, so a batch that uses its local row id as ``row`` shifts
+    the window by 1..next_n-1 for every batch after the first.  The workspace
+    here holds three rows, and each row carries its peak just inside its own
+    window plus a larger decoy just outside it, so a shifted window either
+    drops the peak or picks the decoy.
+    """
+    import importlib
+
+    ptk = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.persistent_topk"
+    )
+    monkeypatch.setenv("FLAGGEMS_ASCEND_PTK_PATH", "radix")
+
+    next_n = 4
+    groups = 2
+    rows = groups * next_n
+    raw = 40000
+    width = raw + next_n
+    logits = torch.full((rows, width), -10.0, dtype=torch.float32, device=device)
+    for r in range(rows):
+        eff = raw - next_n + (r % next_n) + 1
+        logits[r, eff - 1] = 100.0
+        logits[r, eff] = 200.0
+    lengths = torch.full((groups, next_n), raw, dtype=torch.int32, device=device)
+    indices = torch.empty((rows, K), dtype=torch.int32, device=device)
+    per_row = ptk._HIST_SLOTS + 6 + 4 * ptk._G + 2  # int32 slots per batch row
+    ws = torch.empty(3 * per_row * 4, dtype=torch.uint8, device=device)
+
+    persistent_topk(logits, lengths, indices, ws, k=K, max_seq_len=raw)
+
+    for r in range(rows):
+        eff = raw - next_n + (r % next_n) + 1
+        want = torch.topk(logits[r, :eff], K).values.sort().values
+        got_idx = indices[r][indices[r] >= 0].long()
+        assert got_idx.numel() == K, f"row {r}: {got_idx.numel()} != {K}"
+        got = logits[r][got_idx].sort().values
+        assert torch.equal(got, want), f"row {r}: window shifted (eff={eff})"

@@ -120,6 +120,7 @@ def _radix_hist_hist(
     p2_ptr,
     stride,
     next_n,
+    row_offset,
     TOPK,
     STEP: tl.constexpr,
     SHIFT: tl.constexpr,
@@ -144,7 +145,7 @@ def _radix_hist_hist(
     chunk = tl.program_id(1)
     raw = tl.load(lengths_ptr + pid)
     if next_n > 1:
-        N = raw - next_n + (pid % next_n) + 1
+        N = raw - next_n + ((row_offset + pid) % next_n) + 1
     else:
         N = raw
     if N <= TOPK:
@@ -227,6 +228,7 @@ def _radix_hist_count(
     t3_ptr,
     stride,
     next_n,
+    row_offset,
     TOPK,
     BLOCK: tl.constexpr,
     G: tl.constexpr,
@@ -236,7 +238,7 @@ def _radix_hist_count(
     chunk = tl.program_id(1)
     raw = tl.load(lengths_ptr + pid)
     if next_n > 1:
-        N = raw - next_n + (pid % next_n) + 1
+        N = raw - next_n + ((row_offset + pid) % next_n) + 1
     else:
         N = raw
     if N <= TOPK:
@@ -297,6 +299,7 @@ def _radix_hist_write_guar(
     t3_ptr,
     stride,
     next_n,
+    row_offset,
     TOPK,
     BLOCK: tl.constexpr,
     G: tl.constexpr,
@@ -306,7 +309,7 @@ def _radix_hist_write_guar(
     chunk = tl.program_id(1)
     raw = tl.load(lengths_ptr + pid)
     if next_n > 1:
-        N = raw - next_n + (pid % next_n) + 1
+        N = raw - next_n + ((row_offset + pid) % next_n) + 1
     else:
         N = raw
     if N <= TOPK:
@@ -354,6 +357,7 @@ def _radix_hist_write_final(
     t3_ptr,
     stride,
     next_n,
+    row_offset,
     TOPK,
     BLOCK: tl.constexpr,
     G: tl.constexpr,
@@ -363,7 +367,7 @@ def _radix_hist_write_final(
     chunk = tl.program_id(1)
     raw = tl.load(lengths_ptr + pid)
     if next_n > 1:
-        N = raw - next_n + (pid % next_n) + 1
+        N = raw - next_n + ((row_offset + pid) % next_n) + 1
     else:
         N = raw
     if N <= TOPK:
@@ -481,9 +485,8 @@ def _segmerge_probe() -> bool:
         usable = False
         if HAS_TLE_PTK:
             try:  # pragma: no cover - depends on the installed FlagTree build
-                from triton.experimental.tle.language.dsa.ascend.custom_ops import (  # noqa: F401
-                    SORT_IMPL_S4096_K129_512,
-                )
+                from triton.experimental.tle.language.dsa.ascend.custom_ops import \
+                    SORT_IMPL_S4096_K129_512  # noqa: F401
 
                 usable = True
             except Exception:
@@ -1590,6 +1593,7 @@ def persistent_topk(
             t2b,
             stride,
             next_n,
+            b_start,
             k,
             STEP=1,
             SHIFT=21,
@@ -1616,6 +1620,7 @@ def persistent_topk(
             t2b,
             stride,
             next_n,
+            b_start,
             k,
             STEP=2,
             SHIFT=10,
@@ -1642,6 +1647,7 @@ def persistent_topk(
             t2b,
             stride,
             next_n,
+            b_start,
             k,
             STEP=3,
             SHIFT=0,
@@ -1658,7 +1664,18 @@ def persistent_topk(
 
         # output: count (guaranteed/final) -> prefix -> two light writes
         _radix_hist_count[(b, G)](
-            logits_b, seq_b, cnt_b, t1b, t2b, t3b, stride, next_n, k, BLOCK=_BLOCK, G=G
+            logits_b,
+            seq_b,
+            cnt_b,
+            t1b,
+            t2b,
+            t3b,
+            stride,
+            next_n,
+            b_start,
+            k,
+            BLOCK=_BLOCK,
+            G=G,
         )
         _radix_hist_prefix[(b,)](cnt_b, base_b, found_b, G=G, BLOCK=_BLOCK)
         _radix_hist_write_guar[(b, G)](
@@ -1671,6 +1688,7 @@ def persistent_topk(
             t3b,
             stride,
             next_n,
+            b_start,
             k,
             BLOCK=_BLOCK,
             G=G,
@@ -1686,6 +1704,7 @@ def persistent_topk(
             t3b,
             stride,
             next_n,
+            b_start,
             k,
             BLOCK=_BLOCK,
             G=G,

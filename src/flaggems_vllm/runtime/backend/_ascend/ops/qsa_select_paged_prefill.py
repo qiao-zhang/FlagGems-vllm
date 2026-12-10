@@ -59,11 +59,11 @@ from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _run_segsort_route,
-    segsort_plan,
 )
 from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import (
     _top_k_per_row_prefill as _tle_top_k_with_ranges,
 )
+from flaggems_vllm.runtime.backend._ascend.ops.top_k_per_row_prefill import segsort_plan
 
 # Row window in which the shared pipeline still picks its 2-launch seg-sort
 # route (the upstream constant).  Wider batches keep 11-launch threshold
@@ -200,9 +200,6 @@ _SCORE_STAGES = 1
 _SCORE_UNROLL = 4
 _SCORE_NUM_WARPS = 4
 _SCORE_WAVES = 2
-# Dense fp16 page mirror: cap so a huge page table cannot OOM; past it the
-# score kernel widens K per tile (slower, same result).
-_K16_MAX_BYTES = 384 * 1024 * 1024
 _SCORE_MAX_PROGRAMS = 40
 
 # Rows packed into one score tile (multi-token requests only).  A cube dot needs
@@ -478,6 +475,7 @@ def _would_group(
     return (
         _SCORE_GROUP_OK
         and not identity_owners
+        and q.dtype == torch.bfloat16
         and q.shape[1] == 4
         and _score_block_n(q, cache, table, width) >= 128
         and rows >= group_rows
@@ -633,112 +631,6 @@ def _relu_dot(qh, kt):
     return libdevice.relu(tl.dot(qh, kt, out_dtype=tl.float32))
 
 
-@triton.jit
-def _relu_dot_scaled(qh, kt, qs):
-    """INT8 per-head score tile: ``q_scale * relu(dot)``.
-
-    The int8 dot accumulates exactly in int32.  Both dequant scales are
-    positive, so ``relu(qs * ks * dot) == qs * ks * relu(dot)`` and the
-    per-column ``k_scale`` can be factored out of the four head tiles (applied
-    once by the caller).  This saves three [GROUP_ROWS, BLOCK_N] fp32
-    multiplies per page; it changes the fp32 rounding by ~1e-6 relative.
-    """
-    prod = tl.maximum(tl.dot(qh, kt, out_dtype=tl.int32), 0).to(tl.float32)
-    return prod * qs[:, None]
-
-
-@triton.jit
-def _scale_q_kernel(
-    Q,
-    QS,
-    OUT,
-    OFFSET,
-    ROWS,
-    HEADS: tl.constexpr,
-    D: tl.constexpr,
-    R: tl.constexpr,
-    SQ0: tl.constexpr,
-    SQ1: tl.constexpr,
-    SQ2: tl.constexpr,
-):
-    """``out[row, head, :] = fp16(q[row, head, :] * q_scale[row, head])``.
-
-    ``R`` rows per program: one row per program launches thousands of tiny
-    tiles and costs ~0.07 ms per chunk just in scheduling.
-    """
-    rows = tl.arange(0, R)[:, None]
-    dims = tl.arange(0, D)[None, :]
-    step = tl.num_programs(0) * R
-    for base in range(tl.program_id(0) * R, ROWS, step):
-        idx = base + rows
-        valid = idx < ROWS
-        row = idx + OFFSET
-        for head in tl.static_range(0, HEADS):
-            q = tl.load(
-                Q + row * SQ0 + head * SQ1 + dims * SQ2, mask=valid, other=0.0
-            ).to(tl.float32)
-            scale = tl.load(QS + row * HEADS + head, mask=valid, other=0.0).to(
-                tl.float32
-            )
-            tl.store(
-                OUT + (row * HEADS + head) * D + dims,
-                (q * scale).to(tl.float16),
-                mask=valid,
-            )
-
-
-@triton.jit(do_not_specialize=["PAIRS", "COLS"])
-def _widen_k_pages_kernel(
-    K,
-    KS,
-    Table,
-    K16,
-    PAIRS,
-    COLS,
-    ST0: tl.constexpr,
-    ST1: tl.constexpr,
-    SK0: tl.constexpr,
-    SK1: tl.constexpr,
-    SKS0: tl.constexpr,
-    SKS1: tl.constexpr,
-    D: tl.constexpr,
-    PAGE_D: tl.constexpr,
-    BLOCK: tl.constexpr,
-):
-    """Dense fp16 mirror of the pages a call references, one row per slot.
-
-    int8 pages are widened once per (request, page) slot here instead of once
-    per score tile: a 16k-row request reads each page from 256 packed tiles, so
-    widening inside the tile loop cost several times the whole score kernel.
-    """
-    rows = tl.arange(0, BLOCK)[:, None]
-    dims = tl.arange(0, D)[None, :]
-    for idx in range(tl.program_id(0), PAIRS, tl.num_programs(0)):
-        request = idx // COLS
-        page = idx - request * COLS
-        physical = tl.load(Table + request * ST0 + page * ST1)
-        slot = request * ST0 + page * ST1
-        valid = physical >= 0
-        base = tl.minimum(tl.maximum(physical, 0), 1 << 26).to(tl.int64) * SK0
-        ks_base = tl.minimum(tl.maximum(physical, 0), 1 << 26).to(tl.int64) * SKS0
-        for j in range(0, PAGE_D // D, BLOCK):
-            # A [BLOCK, D] tile of page rows keeps the k_scale load a per-row
-            # vector and the multiply a contiguous broadcast; a flat
-            # per-element k_scale load costs 9x this whole kernel.
-            value = tl.load(
-                K + base + (j + rows) * SK1 + dims,
-                mask=valid & (j + rows < PAGE_D // D),
-                other=0,
-            ).to(tl.float16)
-            k_scale = tl.load(
-                KS + ks_base + (j + rows) * SKS1, mask=valid, other=0.0
-            ).to(tl.float16)
-            tl.store(
-                K16 + slot.to(tl.int64) * PAGE_D + (j + rows) * D + dims,
-                value * k_scale,
-            )
-
-
 @triton.jit(do_not_specialize=["ROWS", "WIDTH", "OFFSET"])
 def _paged_score_group_910b(
     Q,
@@ -747,9 +639,6 @@ def _paged_score_group_910b(
     Starts,
     Visible,
     Out,
-    QS,
-    KS,
-    QP,
     NUM_REQUESTS,
     OFFSET,
     SQ0: tl.constexpr,
@@ -762,9 +651,6 @@ def _paged_score_group_910b(
     ST1: tl.constexpr,
     SO0: tl.constexpr,
     SO1: tl.constexpr,
-    SQS0: tl.constexpr,
-    SKS0: tl.constexpr,
-    SKS1: tl.constexpr,
     START_STRIDE: tl.constexpr,
     HEADS: tl.constexpr,
     PAGE: tl.constexpr,
@@ -775,9 +661,6 @@ def _paged_score_group_910b(
     BLOCK_N: tl.constexpr,
     BLOCK_H: tl.constexpr,
     GROUP_ROWS: tl.constexpr,
-    WITH_SCALE: tl.constexpr,
-    PRE_SCALED: tl.constexpr,
-    MIRROR: tl.constexpr,
     STAGES: tl.constexpr,
     UNROLL: tl.constexpr,
 ):
@@ -823,41 +706,10 @@ def _paged_score_group_910b(
             # q for the four heads: [GROUP_ROWS, 128] each, loaded once per
             # group (a page loop would otherwise re-read it 88 times).
             if vmax > TOPK:
-                if PRE_SCALED:
-                    # q_scale already folded into an fp16 q copy (see
-                    # _scale_q_kernel): int8 values are exact in fp16, so the
-                    # dot is the same integer dot and the page loop carries no
-                    # per-head multiply (one per tile costs ~30x the kernel).
-                    q0 = tl.load(
-                        QP + packed[:, None] * SQ0 + 0 * SQ1 + dims[None, :] * SQ2
-                    )
-                    q1 = tl.load(
-                        QP + packed[:, None] * SQ0 + 1 * SQ1 + dims[None, :] * SQ2
-                    )
-                    q2 = tl.load(
-                        QP + packed[:, None] * SQ0 + 2 * SQ1 + dims[None, :] * SQ2
-                    )
-                    q3 = tl.load(
-                        QP + packed[:, None] * SQ0 + 3 * SQ1 + dims[None, :] * SQ2
-                    )
-                else:
-                    q0 = tl.load(
-                        Q + packed[:, None] * SQ0 + 0 * SQ1 + dims[None, :] * SQ2
-                    )
-                    q1 = tl.load(
-                        Q + packed[:, None] * SQ0 + 1 * SQ1 + dims[None, :] * SQ2
-                    )
-                    q2 = tl.load(
-                        Q + packed[:, None] * SQ0 + 2 * SQ1 + dims[None, :] * SQ2
-                    )
-                    q3 = tl.load(
-                        Q + packed[:, None] * SQ0 + 3 * SQ1 + dims[None, :] * SQ2
-                    )
-                if WITH_SCALE and not PRE_SCALED:
-                    qs0 = tl.load(QS + packed * SQS0 + 0).to(tl.float32)
-                    qs1 = tl.load(QS + packed * SQS0 + 1).to(tl.float32)
-                    qs2 = tl.load(QS + packed * SQS0 + 2).to(tl.float32)
-                    qs3 = tl.load(QS + packed * SQS0 + 3).to(tl.float32)
+                q0 = tl.load(Q + packed[:, None] * SQ0 + 0 * SQ1 + dims[None, :] * SQ2)
+                q1 = tl.load(Q + packed[:, None] * SQ0 + 1 * SQ1 + dims[None, :] * SQ2)
+                q2 = tl.load(Q + packed[:, None] * SQ0 + 2 * SQ1 + dims[None, :] * SQ2)
+                q3 = tl.load(Q + packed[:, None] * SQ0 + 3 * SQ1 + dims[None, :] * SQ2)
                 # Bounded by the widest row of the group; narrower rows mask their
                 # store below, so the extra pages are loaded but never written.
                 row_tiles = tl.cdiv(tl.minimum(vmax, WIDTH), PAGE) * tiles_per_page
@@ -874,14 +726,8 @@ def _paged_score_group_910b(
                     physical = tl.load(Table + request * ST0 + page * ST1)
                     safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
                     live = (offs_p < PAGE) & (columns < WIDTH) & (columns < vmax)
-                    if MIRROR:
-                        # K is the dense fp16 mirror built once per call, laid
-                        # out by (request, page) slot instead of physical page.
-                        slot_index = request * ST0 + page * ST1
-                    else:
-                        slot_index = safe_physical
                     key_ptr = tl.make_block_ptr(
-                        base=K + slot_index.to(tl.int64) * SK0,
+                        base=K + safe_physical.to(tl.int64) * SK0,
                         shape=(PAGE, 128),
                         strides=(SK1, SK3),
                         offsets=((tile % tiles_per_page) * BLOCK_N, 0),
@@ -889,46 +735,11 @@ def _paged_score_group_910b(
                         order=(1, 0),
                     )
                     keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
-                    if PRE_SCALED and MIRROR:
-                        # k_scale is already folded into the fp16 page
-                        # mirror, so the tile only needs the four integer dots.
-                        kt16 = tl.trans(keys.to(tl.float16))
-                        prod = _relu_dot(q0, kt16)
-                        prod += _relu_dot(q1, kt16)
-                        prod += _relu_dot(q2, kt16)
-                        prod += _relu_dot(q3, kt16)
-                    elif PRE_SCALED:
-                        # No mirror (table too large): widen the tile here and
-                        # dequantize the score tile by k_scale.
-                        ks = tl.load(
-                            KS + safe_physical * SKS0 + offs_p * SKS1,
-                            mask=live,
-                            other=0.0,
-                        ).to(tl.float32)
-                        kt16 = tl.trans(keys.to(tl.float16))
-                        prod = _relu_dot(q0, kt16)
-                        prod += _relu_dot(q1, kt16)
-                        prod += _relu_dot(q2, kt16)
-                        prod += _relu_dot(q3, kt16)
-                        prod = prod * ks[None, :]
-                    elif WITH_SCALE:
-                        kt = tl.trans(keys)
-                        ks = tl.load(
-                            KS + safe_physical * SKS0 + offs_p * SKS1,
-                            mask=live,
-                            other=0.0,
-                        ).to(tl.float32)
-                        prod = _relu_dot_scaled(q0, kt, qs0)
-                        prod += _relu_dot_scaled(q1, kt, qs1)
-                        prod += _relu_dot_scaled(q2, kt, qs2)
-                        prod += _relu_dot_scaled(q3, kt, qs3)
-                        prod = prod * ks[None, :]
-                    else:
-                        kt = tl.trans(keys)
-                        prod = _relu_dot(q0, kt)
-                        prod += _relu_dot(q1, kt)
-                        prod += _relu_dot(q2, kt)
-                        prod += _relu_dot(q3, kt)
+                    kt = tl.trans(keys)
+                    prod = _relu_dot(q0, kt)
+                    prod += _relu_dot(q1, kt)
+                    prod += _relu_dot(q2, kt)
+                    prod += _relu_dot(q3, kt)
                     tl.store(
                         Out + rows[:, None] * SO0 + columns[None, :] * SO1,
                         prod,
@@ -940,17 +751,10 @@ def _paged_score_group_910b(
             visible = tl.load(Visible + prow)
             if visible > TOPK:
                 query = tl.load(
-                    (QP if PRE_SCALED else Q)
-                    + prow * SQ0
-                    + heads[:, None] * SQ1
-                    + dims[None, :] * SQ2,
+                    Q + prow * SQ0 + heads[:, None] * SQ1 + dims[None, :] * SQ2,
                     mask=heads[:, None] < HEADS,
                     other=0,
                 )
-                if WITH_SCALE and not PRE_SCALED:
-                    qs = tl.load(
-                        QS + prow * SQS0 + heads, mask=heads < HEADS, other=0.0
-                    ).to(tl.float32)
                 row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
                 for tile in tl.range(
                     lane_tile,
@@ -965,12 +769,8 @@ def _paged_score_group_910b(
                     physical = tl.load(Table + request * ST0 + page * ST1)
                     safe_physical = tl.minimum(tl.maximum(physical, 0), NUM_PAGES - 1)
                     live = (offs_p < PAGE) & (columns < WIDTH) & (columns < visible)
-                    if MIRROR:
-                        slot_index = request * ST0 + page * ST1
-                    else:
-                        slot_index = safe_physical
                     key_ptr = tl.make_block_ptr(
-                        base=K + slot_index.to(tl.int64) * SK0,
+                        base=K + safe_physical.to(tl.int64) * SK0,
                         shape=(PAGE, 128),
                         strides=(SK1, SK3),
                         offsets=((tile % tiles_per_page) * BLOCK_N, 0),
@@ -978,40 +778,8 @@ def _paged_score_group_910b(
                         order=(1, 0),
                     )
                     keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
-                    if PRE_SCALED and MIRROR:
-                        prod = tl.dot(
-                            query,
-                            tl.trans(keys).to(tl.float16),
-                            out_dtype=tl.float32,
-                        )
-                        score = tl.sum(libdevice.relu(prod), axis=0)
-                    elif PRE_SCALED:
-                        # fp16 query (q_scale folded in) and fp16 keys: same
-                        # integer dot, no per-head multiply per tile.
-                        ks = tl.load(
-                            KS + safe_physical * SKS0 + offs_p * SKS1,
-                            mask=live,
-                            other=0.0,
-                        ).to(tl.float32)
-                        prod = tl.dot(
-                            query,
-                            tl.trans(keys).to(tl.float16),
-                            out_dtype=tl.float32,
-                        )
-                        score = tl.sum(libdevice.relu(prod), axis=0) * ks
-                    elif WITH_SCALE:
-                        ks = tl.load(
-                            KS + safe_physical * SKS0 + offs_p * SKS1,
-                            mask=live,
-                            other=0.0,
-                        ).to(tl.float32)
-                        prod = tl.maximum(
-                            tl.dot(query, tl.trans(keys), out_dtype=tl.int32), 0
-                        ).to(tl.float32)
-                        score = tl.sum(prod * qs[:, None], axis=0) * ks
-                    else:
-                        prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
-                        score = tl.sum(libdevice.relu(prod), axis=0)
+                    prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
+                    score = tl.sum(libdevice.relu(prod), axis=0)
                     tl.store(Out + row * SO0 + columns * SO1, score, mask=live)
 
 
@@ -1086,9 +854,6 @@ def _score(
     # kernel has the packed tile; everything else keeps the per-row kernel.
     requests = table.shape[0]
     group_rows = _group_rows_for(max_query_len)
-    if q.dtype == torch.int8:
-        # int8 packs as many rows per page tile as the 64-row bf16 tile.
-        group_rows = _SCORE_GROUP_ROWS
     use_group = _would_group(
         q, cache, table, width, rows, max_query_len, identity_owners, group_rows
     )
@@ -1104,83 +869,25 @@ def _score(
     if not use_group and not identity_owners and owners is None:
         owners = _build_owners(q, table, starts)
     with_scale = q_scale is not None
-    pre_scaled = with_scale and use_group
-    q_pre = None
-    k16 = None
-    mirror = False
-    if pre_scaled:
-        # int8 pages are widened to fp16 once per (request, page) slot: the
-        # packed tile reads each page from every 64-row group, so widening in
-        # the tile loop costs several times the whole score kernel.  A table
-        # too large for the dense mirror keeps the in-tile widening.
-        page_d = cache.shape[1] * cache.shape[2] * cache.shape[3]
-        t0, t1 = table.stride(0), table.stride(1)
-        slot_count = t0 * (table.shape[0] - 1) + t1 * (table.shape[1] - 1) + 1
-        mirror = slot_count * page_d * 2 <= _K16_MAX_BYTES
-    if mirror:
-        k16 = torch.empty((slot_count, page_d), device=q.device, dtype=torch.float16)
-        pairs = table.shape[0] * table.shape[1]
-        _widen_k_pages_kernel[(min(pairs, 4096),)](
-            cache,
-            k_scale,
-            table,
-            k16,
-            pairs,
-            table.shape[1],
-            ST0=t0,
-            ST1=t1,
-            SK0=cache.stride(0),
-            SK1=cache.stride(1),
-            SKS0=k_scale.stride(0),
-            SKS1=k_scale.stride(1),
-            D=cache.shape[3],
-            PAGE_D=page_d,
-            BLOCK=64,
-        )
-    if pre_scaled:
-        # Fold q_scale into an fp16 q copy: an int32 dot followed by a
-        # per-head multiply leaves the fixpipe fast path (the multiply costs
-        # ~30x the whole score kernel), while int8 values survive fp16
-        # exactly, so the dot stays an integer dot.
-        q_pre = torch.empty(q.shape, device=q.device, dtype=torch.float16)
-        _scale_q_kernel[(min(triton.cdiv(rows, 8), 8192),)](
-            q,
-            q_scale,
-            q_pre,
-            offset,
-            rows,
-            HEADS=q.shape[1],
-            D=q.shape[2],
-            R=8,
-            SQ0=q.stride(0),
-            SQ1=q.stride(1),
-            SQ2=q.stride(2),
-        )
     if use_group:
         # One program per request (plus a page-lane split for small batches).
         grid0 = min(programs, requests)
         grid = (grid0, max(1, programs // grid0))
         _paged_score_group_910b[grid](
             q,
-            k16 if mirror else cache,
+            cache,
             table,
             starts,
             visible,
             output,
-            q_scale if with_scale else q,
-            k_scale if with_scale else q,
-            q_pre if pre_scaled else q,
             requests,
             offset,
             *q.stride(),
-            page_d if mirror else cache.stride(0),
-            128 if mirror else cache.stride(1),
-            1 if mirror else cache.stride(3),
+            cache.stride(0),
+            cache.stride(1),
+            cache.stride(3),
             *table.stride(),
             *output.stride(),
-            q_scale.stride(0) if with_scale else 0,
-            k_scale.stride(0) if with_scale else 0,
-            k_scale.stride(1) if with_scale else 0,
             START_STRIDE=starts.stride(0),
             HEADS=q.shape[1],
             PAGE=cache.shape[1],
@@ -1191,9 +898,6 @@ def _score(
             BLOCK_N=block_n,
             BLOCK_H=block_h,
             GROUP_ROWS=group_rows,
-            WITH_SCALE=with_scale,
-            PRE_SCALED=pre_scaled,
-            MIRROR=mirror,
             STAGES=_SCORE_STAGES,
             UNROLL=_SCORE_UNROLL,
             num_warps=_SCORE_NUM_WARPS,
@@ -1457,7 +1161,11 @@ def qsa_select_paged_prefill(
                 chunk_rows = min(chunk_rows, _PIPE_CHUNK_ROWS)
         firsts = list(range(0, rows, chunk_rows))
         flats = [_get_logits(chunk_rows, width, q.device, pad_slack, slot=0)]
-        if len(firsts) > 1:
+        if _PIPE_ENABLED and len(firsts) > 1:
+            # Only the two-stream chunk pipeline rotates between two logits
+            # slots; the serial loop below reads flats[0] for every chunk, so
+            # an unconditional second slot doubles peak logits memory
+            # (long100k: 930 MiB -> 1860 MiB) for nothing.
             flats.append(_get_logits(chunk_rows, width, q.device, pad_slack, slot=1))
         # Every row selects from [0, visible_blocks[row]), so the TLE range
         # pipeline needs no ranges kernel: hand it a zero row-start buffer and
