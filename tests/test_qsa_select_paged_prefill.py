@@ -1227,13 +1227,66 @@ def test_ascend_prefill_grouped_rows_nonzero_start():
 @pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_radix_topk_workspace(monkeypatch):
-    # persistent_topk's radix route batches rows by workspace capacity and does
-    # not offset later batches, so one call's workspace must hold every row.
+    # Exercise persistent_topk's radix route for real: the QSA direct seg-sort
+    # would otherwise serve this shape and the shared route would never run.
+    # A 1 MiB workspace holds ~42 radix rows, so the 80-row call is batched.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
     monkeypatch.setenv("FLAGGEMS_ASCEND_PTK_PATH", "radix")
+    monkeypatch.setattr(mod, "_TLE_TOPK_OK", False)
+    monkeypatch.setattr(
+        mod,
+        "_get_topk_workspace",
+        lambda device, rows, protect=(): torch.empty(
+            1024 * 1024, dtype=torch.uint8, device=device
+        ),
+    )
+    calls = []
+    shared = mod.persistent_topk
+
+    def counting(*a, **k):
+        calls.append(1)
+        return shared(*a, **k)
+
+    monkeypatch.setattr(mod, "persistent_topk", counting)
     args, capacity = ascend_make_inputs((8192,) * 40, dql=2, seed=43)
     assert args[0].shape[0] > 64  # wide enough to leave the TLE segsort window
     assert op(*args) is None
+    assert calls, "the shared radix route was never reached"
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+@pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
+def test_ascend_prefill_pipeline_matches_serial(monkeypatch, int8):
+    # The two-stream chunk pipeline rotates two logits slots and two scratch
+    # sets; its per-chunk result must be identical to the serial loop.  One
+    # megabyte of logits budget gives 256-row chunks, so 4096 rows is 16 chunks
+    # and rows > _PIPE_CHUNK_ROWS keeps the pipeline engaged.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "1")
+    args, _capacity = ascend_make_inputs([1024] * 8, dql=512, int8=int8, seed=73)
+    out = args[8]
+
+    monkeypatch.setattr(mod, "_PIPE_ENABLED", False)
+    out.fill_(-1)
+    assert op(*args) is None
+    serial = out.clone()
+
+    monkeypatch.setattr(mod, "_PIPE_ENABLED", True)
+    out.fill_(-1)
+    assert op(*args) is None
+
+    assert torch.equal(out, serial), "pipeline and serial chunks disagree"
+    assert (out >= 0).sum(dim=1).eq(_ASCEND_BLOCK_TOPK).all()
 
 
 @pytest.mark.qsa_select_paged_prefill

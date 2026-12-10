@@ -485,8 +485,9 @@ def _segmerge_probe() -> bool:
         usable = False
         if HAS_TLE_PTK:
             try:  # pragma: no cover - depends on the installed FlagTree build
-                from triton.experimental.tle.language.dsa.ascend.custom_ops import \
-                    SORT_IMPL_S4096_K129_512  # noqa: F401
+                from triton.experimental.tle.language.dsa.ascend.custom_ops import (
+                    SORT_IMPL_S4096_K129_512,
+                )  # noqa: F401
 
                 usable = True
             except Exception:
@@ -1471,8 +1472,13 @@ def persistent_topk(
     # FLAGGEMS_ASCEND_PTK_PATH = auto (default) | segmerge | radix
     route_mode = os.environ.get(_SEGMERGE_ENV, "auto").lower()
     # --- route `segmerge_persistent`: persistent segment sort + fan-in merge ---
+    # k > _SEGMERGE_K is excluded on purpose: both persistent segmerge routes
+    # lose proposals for k >= 1024 (short counts, k = 2048 also faults the
+    # merge kernel), while the radix route is exact.  The restriction is a
+    # guard, not the fix: see docs/qsa_guide/known-issues/.
     if (
         route_mode != "radix"
+        and k <= _SEGMERGE_K
         and _PSEGMERGE_STATE["usable"]
         and _psegmerge_applicable(num_rows, msl, k)
         and _segmerge_probe()
@@ -1495,6 +1501,7 @@ def persistent_topk(
     # --- route `segmerge_persistent_half`: k > 1024, half a segment per sort task ---
     if (
         route_mode != "radix"
+        and k <= _SEGMERGE_K  # same guard: this route is broken for k > 512
         and _PSEGMERGE_STATE["usable"]
         and _psegmerge_half_applicable(num_rows, msl, k)
         and _segmerge_probe()
