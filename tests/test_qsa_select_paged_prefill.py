@@ -1000,6 +1000,7 @@ def ascend_make_inputs(
     contexts,
     *,
     dql=1,
+    dqls=None,
     visible=None,
     num_heads=_ASCEND_NUM_HEADS,
     int8=False,
@@ -1009,10 +1010,14 @@ def ascend_make_inputs(
 ):
     """Synthetic Ascend prefill batch; returns the 10 args and the capacity.
 
-    ``contexts[r]`` is the number of compressed columns request ``r`` uses.
+    ``contexts[r]`` is the number of compressed columns request ``r`` uses;
+    ``dqls[r]`` overrides the uniform ``dql`` for a ragged batch.
     """
     g = torch.Generator(device=_ASCEND_DEVICE).manual_seed(seed)
-    rows = len(contexts) * dql
+    if dqls is None:
+        dqls = [dql] * len(contexts)
+    assert len(dqls) == len(contexts)
+    rows = sum(dqls)
     if max_pages is None:
         max_pages = max(2, max(contexts) // _ASCEND_PAGE_SIZE + 2)
     capacity = max_pages * _ASCEND_PAGE_SIZE
@@ -1042,15 +1047,18 @@ def ascend_make_inputs(
         k_cache = (k_cache * 32).round().clamp(-127, 127).to(torch.int8)
     perm = torch.randperm(num_blocks, generator=g, device=_ASCEND_DEVICE)
     page_table = perm.view(len(contexts), max_pages).to(torch.int32).contiguous()
-    starts = (
-        torch.arange(len(contexts) + 1, device=_ASCEND_DEVICE, dtype=torch.int32) * dql
-    )
+    starts_list = [0]
+    for length in dqls:
+        starts_list.append(starts_list[-1] + length)
+    starts = torch.tensor(starts_list, device=_ASCEND_DEVICE, dtype=torch.int32)
     vis = torch.tensor(
         [min(c, capacity) for c in contexts] if visible is None else visible,
         device=_ASCEND_DEVICE,
         dtype=torch.int32,
     )
-    vis = vis.repeat_interleave(dql).contiguous()
+    vis = vis.repeat_interleave(
+        torch.tensor(dqls, device=_ASCEND_DEVICE, dtype=torch.int64)
+    ).contiguous()
     out = torch.full(
         (rows, _ASCEND_BLOCK_TOPK), -1, device=_ASCEND_DEVICE, dtype=torch.int32
     )
@@ -1062,7 +1070,7 @@ def ascend_make_inputs(
         vis,
         _ASCEND_TOKEN_TOPK,
         _ASCEND_COMPRESS_RATIO,
-        dql,
+        max(dqls),
         out,
         max(contexts) * _ASCEND_COMPRESS_RATIO,
     )
@@ -1263,9 +1271,9 @@ def test_ascend_prefill_radix_topk_workspace(monkeypatch):
 @pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_dispatch_plan_is_shared(monkeypatch):
-    # One owner decision for both stages: a single chunk of many short requests
-    # must build owners in the operator (which used to think the packed tile
-    # would run) and hand them to _score, whose own rule picks the per-row path.
+    # One owner decision for both stages: whichever way the plan goes, owners are
+    # built exactly once (by the operator when the per-row kernel runs, never
+    # when the packed tile does) and _score never has to rebuild them.
     import importlib
 
     mod = importlib.import_module(
@@ -1289,8 +1297,101 @@ def test_ascend_prefill_dispatch_plan_is_shared(monkeypatch):
     monkeypatch.setattr(mod, "_score", spy)
     args, capacity = ascend_make_inputs([1024] * 16, dql=80, seed=91)
     assert op(*args) is None
-    assert len(builds) == 1, "owners must be built exactly once"
-    assert owners_seen and all(owners_seen), "_score had to rebuild owners"
+    assert not builds, "uniform short batch must take the packed tile"
+    assert owners_seen, "_score never ran"
+    assert not any(owners_seen), "the packed path must not build owners"
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+@pytest.mark.parametrize("dql", [512, 700], ids=["eight_groups", "ten_groups_tail"])
+def test_ascend_prefill_int8_packed_lanes_exceed_groups(monkeypatch, dql):
+    # One request gives grid = (1, 40): 512 rows is eight 64-row groups (32 of
+    # the 40 lanes idle in the group phase) and 700 is ten groups plus a 60-row
+    # tail, whose page tiles the idle lanes still split.  Both are above the
+    # int8 min-rows gate, so this pins the real packed route.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    plans = []
+    original_plan = mod._would_group
+
+    def spy(*a, **k):
+        packed = original_plan(*a, **k)
+        plans.append(packed)
+        return packed
+
+    monkeypatch.setattr(mod, "_would_group", spy)
+    args, capacity = ascend_make_inputs([1024], dql=dql, int8=True, seed=101)
+    assert op(*args) is None
+    assert plans and all(plans), plans  # operator + _score both say packed
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_int8_uniform_short_batch_packs(monkeypatch):
+    # Uniform short requests now take the packed tile (only skewed batches fall
+    # back): 16 x 96 rows, G=64, so each request is one group plus a 32-row tail.
+    # Pin both the route and int8 exactness on that path.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    plans = []
+    original_plan = mod._would_group
+
+    def spy(*a, **k):
+        packed = original_plan(*a, **k)
+        plans.append(packed)
+        return packed
+
+    monkeypatch.setattr(mod, "_would_group", spy)
+    args, capacity = ascend_make_inputs([1024] * 16, dql=96, int8=True, seed=105)
+    assert op(*args) is None
+    assert plans and all(plans), plans
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_skewed_batch_routes_per_row(monkeypatch):
+    # Ragged batch: one 1025-row request next to eight 16-row ones gives avg
+    # 128 and max 1025, i.e. one row above 8*avg, so the skewed fallback arm
+    # actually runs through op(): owners are built once and the per-row kernel
+    # must still produce the contract selection.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    plans = []
+    original_plan = mod._would_group
+
+    def plan_spy(*a, **k):
+        packed = original_plan(*a, **k)
+        plans.append(packed)
+        return packed
+
+    builds = []
+    original_build = mod._build_owners
+
+    def build_spy(*a, **k):
+        builds.append(1)
+        return original_build(*a, **k)
+
+    monkeypatch.setattr(mod, "_would_group", plan_spy)
+    monkeypatch.setattr(mod, "_build_owners", build_spy)
+    args, capacity = ascend_make_inputs(
+        [1025] * 9, dqls=[1025] + [16] * 8, int8=True, seed=107
+    )
+    assert op(*args) is None
+    assert plans and not any(plans), plans
+    assert len(builds) == 1, builds
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
@@ -1332,18 +1433,31 @@ def test_ascend_prefill_int8_dispatch_plan_is_shared(monkeypatch):
 @pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize(
-    "contexts, chunk_rows",
-    [((1000, 1000), 256), ((1281, 1281), 195)],
-    ids=["chunk256", "chunk195"],
+    "contexts, chunk_rows, dql",
+    [
+        ((1000, 1000), 256, 300),
+        ((1281, 1281), 195, 300),
+        ((1024, 1024, 1024), 256, 256),
+    ],
+    ids=["chunk256", "chunk195", "aligned256"],
 )
-def test_ascend_prefill_int8_unaligned_chunk_routing(monkeypatch, contexts, chunk_rows):
-    # Two 300-row int8 requests, a 1 MiB logits budget.  The chunk size is
+def test_ascend_prefill_int8_unaligned_chunk_routing(
+    monkeypatch, contexts, chunk_rows, dql
+):
+    # 300-row int8 requests (256 rows in the aligned case), a 1 MiB logits
+    # budget.  The chunk size is
     # budget / (logits width * 4) where the width is round_up(max_seq_len, 64):
     # 1000 columns -> 1024 wide -> 256 rows per chunk (aligned), 1281 columns ->
     # 1344 wide -> 195 rows (not a multiple of 64, and the last chunk is 15
-    # rows).  Both leave a chunk boundary inside a request and one chunk that
-    # carries a request tail plus the next request's head, and 256 also covers
-    # a chunk that is exactly one request's remaining rows.
+    # rows).  The first two leave a chunk boundary inside a request and one
+    # chunk that carries a request tail plus the next request's head, and 256
+    # also covers a chunk that is exactly one request's remaining rows.  The
+    # aligned case makes every chunk exactly one request, so a neighbour hits
+    # both the ``end < OFFSET`` (hi < 0) and ``start == OFFSET + ROWS``
+    # (lo == ROWS) boundaries.  In chunk 0 the
+    # starts array still lists request 1 (start=300) even though the chunk ends
+    # at 256, so the packed kernel sees hi < lo and must yield zero groups;
+    # before the clamp that relied on integer division truncating toward zero.
     import importlib
 
     mod = importlib.import_module(
@@ -1368,7 +1482,7 @@ def test_ascend_prefill_int8_unaligned_chunk_routing(monkeypatch, contexts, chun
     monkeypatch.setattr(mod, "_would_group", plan_spy)
     monkeypatch.setattr(mod, "_score", score_spy)
     monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "1")
-    args, capacity = ascend_make_inputs(list(contexts), dql=300, int8=True, seed=97)
+    args, capacity = ascend_make_inputs(list(contexts), dql=dql, int8=True, seed=97)
     assert op(*args) is None
 
     # The recorded geometry is the contract: contiguous chunks of chunk_rows
@@ -1407,6 +1521,53 @@ def test_ascend_prefill_logits_bucket_is_linear():
     assert mod._scratch_rows(4510) == 4544
     buf = mod._get_logits(4510, 2, torch.device(_ASCEND_DEVICE), 0)
     assert buf.numel() == mod._scratch_rows(4510) * 2
+
+
+@pytest.mark.qsa_select_paged_prefill
+def test_ascend_prefill_logits_cache_stats(monkeypatch):
+    # Counters must distinguish a hit, an allocation, a trim with a victim, and
+    # an entry too large for the budget (which is never cached and has nothing
+    # to evict).  Pure host test: _get_logits only allocates a CPU tensor.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    monkeypatch.setattr(mod, "_stream_key", lambda: ("cpu",))
+    monkeypatch.setattr(mod, "_LOGITS_CACHE_OK", True)
+    monkeypatch.setattr(mod, "_LOGITS_BUDGET", 1 << 20)
+    monkeypatch.setattr(mod, "_LOGITS_CACHE", {})
+    monkeypatch.setattr(
+        mod, "_LOGITS_STATS", {"hit": 0, "new": 0, "evict_all": 0, "uncached": 0}
+    )
+    dev = torch.device("cpu")
+
+    first = mod._get_logits(64, 16, dev, 0)
+    assert mod._get_logits(64, 16, dev, 0) is first
+    assert mod._logits_stats() == {
+        "hit": 1,
+        "new": 1,
+        "evict_all": 0,
+        "uncached": 0,
+    }
+
+    # Second bucket does not fit next to the first: trim this stream's entry,
+    # then allocate outside the cache because it still exceeds the budget.
+    monkeypatch.setattr(mod, "_LOGITS_BUDGET", first.numel() * 3 // 2)
+    mod._get_logits(128, 16, dev, 0)
+    st = mod._logits_stats()
+    assert (st["hit"], st["new"], st["evict_all"], st["uncached"]) == (1, 2, 1, 1)
+
+    # No victim of this stream: the trim count must stay put.
+    mod._get_logits(1 << 20, 4, dev, 0)
+    st = mod._logits_stats()
+    assert (st["new"], st["evict_all"], st["uncached"]) == (3, 1, 2)
+
+    # Disabled cache: every allocation is uncached, none is a hit.
+    monkeypatch.setattr(mod, "_LOGITS_CACHE_OK", False)
+    mod._get_logits(8, 8, dev, 0)
+    st = mod._logits_stats()
+    assert (st["hit"], st["new"], st["evict_all"], st["uncached"]) == (1, 4, 1, 3)
 
 
 @pytest.mark.qsa_select_paged_prefill
@@ -1878,3 +2039,59 @@ def test_ascend_prefill_int8_extreme_scales():
     k_scale[0, :, :] = 1e-3
     assert op(*args) is None
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.qsa_select_paged_prefill
+def test_ascend_prefill_skew_guard_boundaries(monkeypatch):
+    # The short-request fallback fires only for a *skewed* batch: requests >= 8,
+    # avg < 4*group_rows, and max_query_len > 8*avg.  Check the strict edges on
+    # the host (the predicate's only device touch is `_score_block_n`; the q
+    # values are never read).
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    monkeypatch.setattr(mod, "_score_block_n", lambda *a: 192)
+    monkeypatch.setattr(mod, "_SCORE_GROUP_OK", True)
+
+    def route(rows, requests, max_query_len, group_rows, dtype=torch.bfloat16):
+        q = torch.empty((rows, 4, 128), dtype=dtype)
+        cache = torch.empty((1, 192, 1, 128), dtype=dtype)
+        table = torch.empty((requests, 1), dtype=torch.int32)
+        return mod._would_group(
+            q,
+            cache,
+            table,
+            2048,
+            rows,
+            max_query_len,
+            False,
+            group_rows,
+            requests=requests,
+        )
+
+    g = 64
+    # avg == 4*g exactly is not "fewer", so the batch still packs.
+    assert route(8 * 256, 8, 256, g)
+    # Fewer than eight requests never takes the fallback.
+    assert route(7 * 255, 7, 255, g)
+    # max == 8*avg exactly is not "dominates", so it packs...
+    assert route(8 * 255, 8, 2040, g)
+    # ...one row above does not.
+    assert not route(8 * 255, 8, 2041, g)
+    # Integer division floors the average: 511 // 8 = 63, 8*63 = 504 < 511.
+    assert not route(8 * 64 - 1, 8, 511, g)
+    # The compact trace mix: 3200 rows next to 52 x 96 (53 requests, 154 avg).
+    assert not route(3200 + 96 * 52, 53, 3200, g)
+    # Uniform 96-row requests pack.
+    assert route(96 * 16, 16, 96, g)
+    # The tile floor is dtype-specific: 32 rows is one bf16 tile but shorter
+    # than the fixed 64-row int8 tile, so only bf16 packs here.
+    assert mod._group_rows_for_dtype(torch.int8, 32) == 64
+    assert mod._group_rows_for_dtype(torch.bfloat16, 32) == 32
+    assert route(16 * 32, 16, 32, 32, torch.bfloat16)
+    assert not route(16 * 32, 16, 32, 64, torch.int8)
+    # int8 also needs 512 rows (eight tiles) to amortise the packed tile.
+    assert not route(8 * 63, 8, 63, g, torch.int8)
+    assert route(8 * 64, 8, 64, g, torch.int8)

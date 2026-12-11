@@ -202,14 +202,16 @@ _SCORE_UNROLL = 4
 # unroll while narrow ones do not: UNROLL 8 vs 4 on budget_exact int8 measures
 # 0.721 vs 0.713, but compact (1025 columns) drops 0.963 -> 0.832 and
 # first_chunk (4096 columns, 16k rows) 0.871 -> 0.802.  Use 8 only from 8k up.
-_SCORE_UNROLL_ROWS_WIDE = 8
+_ROW_UNROLL_WIDE = 8
 # Exact int8 packed tile: 64 rows per page tile with the groups (not the pages)
 # split across the program lanes.  budget_exact measures 1.09x the CANN baseline
 # here against 0.72x for the per-row kernel; G=32 gives 1.05, and stages/unroll
 # 1/4 is the best of (1,4)/(1,8)/(2,4)/(2,1).
 _INT8_GROUP_ROWS = 64
-_SCORE_GROUP_STAGES = 1
-_SCORE_GROUP_UNROLL = 4
+# Kernel args for the int8 packed tile only; bf16 packed reuses
+# _SCORE_STAGES/_SCORE_UNROLL (its 16..64-row tile was tuned with those).
+_PACKED_STAGES = 1
+_PACKED_UNROLL = 4
 _SCORE_NUM_WARPS = 4
 _SCORE_WAVES = 2
 _SCORE_MAX_PROGRAMS = 40
@@ -393,8 +395,14 @@ def _scratch_take(key, nbytes, factory, protect=(), stream=None):
 _TOPK_WS_BYTES_PER_ROW = 20480
 _TOPK_WS_MAX_BYTES = 128 * 1024 * 1024
 _LOGITS_CACHE: dict = {}
-# 512 MiB of cached fp32 logits, bucketed by power-of-two row count so a step
-# change in chunk_rows reuses the buffer instead of re-allocating.
+# Hit / allocation / trim counters, read through _logits_stats().  A single
+# entry larger than the budget is never cached and is counted as "uncached", so
+# a batch sequence that keeps changing chunk_rows shows up as repeated
+# allocations rather than as hits.
+_LOGITS_STATS = {"hit": 0, "new": 0, "evict_all": 0, "uncached": 0}
+# Budget for the cached fp32 logits (128M elements ~= 512 MiB).  Row buckets are
+# 64-row granular, so a step change in chunk_rows still reuses the buffer, but a
+# single entry over the budget is allocated uncached.
 _LOGITS_BUDGET = 128 * 1024 * 1024  # elements
 _LOGITS_CACHE_OK = os.environ.get("VLLM_QSA_NO_LOGITS_CACHE", "") == ""
 # The budget check and the insertion are one critical section: two host threads
@@ -409,6 +417,9 @@ def _get_logits(rows, width, device, slack, slot=0):
     pipeline; the cache key carries it so the two buffers coexist.
     """
     if not _LOGITS_CACHE_OK:
+        with _LOGITS_LOCK:
+            _LOGITS_STATS["new"] += 1
+            _LOGITS_STATS["uncached"] += 1
         return torch.empty(rows * width + slack, device=device, dtype=torch.float32)
     # Row bucket at the scratch granularity (64) instead of the next power of
     # two: long100k's 4510-row chunk used to round to 8192 and allocate 930 MiB
@@ -420,19 +431,40 @@ def _get_logits(rows, width, device, slack, slot=0):
     with _LOGITS_LOCK:
         buf = _LOGITS_CACHE.get(key)
         if buf is not None and buf.numel() >= need:
+            _LOGITS_STATS["hit"] += 1
             return buf
         size = bucket * width + slack
         held = sum(t.numel() for t in _LOGITS_CACHE.values())
         if held + size > _LOGITS_BUDGET:
             # Trim this stream only; another stream may still be reading its
-            # buffers and the allocator must not reuse them here.
-            for stale in [k for k in _LOGITS_CACHE if k[0] == stream]:
+            # buffers and the allocator must not reuse them here.  Count a trim
+            # only when it dropped something, so an oversized entry with an
+            # empty cache reads as ``uncached`` rather than as an eviction.
+            victims = [k for k in _LOGITS_CACHE if k[0] == stream]
+            for stale in victims:
                 del _LOGITS_CACHE[stale]
+            if victims:
+                _LOGITS_STATS["evict_all"] += 1
             held = sum(t.numel() for t in _LOGITS_CACHE.values())
         buf = torch.empty(size, device=device, dtype=torch.float32)
+        _LOGITS_STATS["new"] += 1
         if held + size <= _LOGITS_BUDGET:
             _LOGITS_CACHE[key] = buf
+        else:
+            _LOGITS_STATS["uncached"] += 1
         return buf
+
+
+def _logits_stats() -> dict:
+    """Logits cache counters: hit / new / evict_all / uncached.
+
+    ``new`` counts every allocation, including the disabled-cache mode
+    (``VLLM_QSA_NO_LOGITS_CACHE``), where each allocation is also counted as
+    ``uncached``.  ``evict_all`` counts only trims that dropped a buffer of
+    this stream; an entry too large for the budget is ``uncached``, not evicted.
+    """
+    with _LOGITS_LOCK:
+        return dict(_LOGITS_STATS)
 
 
 def _get_topk_workspace(device, rows: int, protect=()) -> torch.Tensor:
@@ -503,19 +535,44 @@ def _would_group(
     group_rows=16,
     requests=None,
 ):
-    """The one dispatch plan for a chunk that starts at 0.
+    """The one dispatch plan for a score call.
+
+    The operator evaluates it for the unchunked batch (chunk 0); ``_score``
+    passes the chunk's ``rows`` but always the full packed ``q``, so
+    ``avg_rows`` stays batch-wide -- slicing ``q`` per chunk would change the
+    short-request decision.
 
     Both the operator (to decide whether the owners buffer can be skipped) and
     ``_score`` (to pick the packed tile or the per-row kernel) call this, so the
     two decisions cannot drift apart.  Besides the dtype/shape gates it encodes
-    the mixed-short-request rule: a batch with at least eight requests that
-    averages fewer than four packed tiles per request is mostly request tails,
-    where the packed tile only adds per-tile setup (compact measures 0.94 with
-    the per-row kernel against 0.80 packed).
+    the mixed-short-request rule: a *skewed* batch with at least eight requests,
+    one request dominating the average, and an average under four packed tiles
+    per request is mostly short-request tails, where the packed tile only adds
+    per-tile setup (compact measures 0.94 with the per-row kernel against 0.80
+    packed).  Uniform short batches pack fine, so skew -- not shortness alone --
+    is the fallback condition (see the routing matrix in the prefill note).
     """
     if requests is None:
         requests = 1
-    if requests >= 8 and q.shape[0] // max(1, requests) < 4 * group_rows:
+    if q.dtype == torch.int8 and q.shape[0] < 8 * group_rows:
+        # The int8 tile pays four dots per page tile, so it needs about eight
+        # 64-row groups to amortise: 256 rows measure 1.47-1.51x packed against
+        # 1.56-1.78x per-row, while 512 rows flip to 1.52-1.62x packed against
+        # 1.32-1.37x per-row.  Gate on the whole batch (q), never the chunk:
+        # a large batch split into 256-row chunks must keep the packed tile.
+        return False
+    avg_rows = q.shape[0] // max(1, requests)
+    if (
+        requests >= 8
+        and avg_rows < 4 * group_rows
+        # Skew guard: only a batch where one request dominates loses to the
+        # per-row kernel.  Uniform short-request batches pack fine (measured
+        # with the route forced either way: 8x128 / 16x64 / 64x64 give
+        # 1.38-1.67x packed against 0.71-1.13x per-row), while compact's
+        # 3200-row request next to 96..112-row ones leaves most short requests
+        # with a tail and only two program waves (0.94 per-row vs 0.80 packed).
+        and (max_query_len or 0) > 8 * avg_rows
+    ):
         return False
     return (
         _SCORE_GROUP_OK
@@ -718,7 +775,8 @@ def _paged_score_group_910b(
 
     A request's consecutive rows share the same page table, so a page of K is
     loaded once and multiplied with a ``[GROUP_ROWS, 128]`` q block per head
-    (4 heads, 16 rows = one cube fragment).  The four head tiles are reduced by
+    (4 heads; a cube fragment is 16 rows, so G=16/32/64 is 1/2/4 fragments).
+    The four head tiles are reduced by
     element-wise adds, which keeps the 4-wide head axis out of a tensor layout
     (a ``[G, 4, BN]`` reduce scalarises on this backend).
 
@@ -746,14 +804,22 @@ def _paged_score_group_910b(
         # chunk-local logits buffer while q/visible stay packed.
         lo = tl.maximum(tl.maximum(start, OFFSET) - OFFSET, 0)
         hi = tl.minimum(end, OFFSET + ROWS) - OFFSET
-        full = (hi - lo) // GROUP_ROWS
+        # A request can lie entirely outside this chunk: it starts after the
+        # chunk ends (lo > hi) or ended before it begins.  Clamp the span so an
+        # empty interval gives zero groups and the tail loop below stays empty;
+        # this must not rely on how integer division rounds a negative
+        # numerator (Ascend truncates today), and Triton has no ``continue``.
+        full = tl.maximum(hi - lo, 0) // GROUP_ROWS
         # int8 splits the *groups* across the program lanes and runs the pages
         # serially: with one request the page split makes every lane walk all
         # groups (and reload their q tiles), which measured 26-57 ms where the
         # group split runs the same page tiles in 4.4 ms.  bf16 keeps the page
-        # lanes it was tuned with.
-        group_start = lane_tile if WITH_SCALE else 0
-        group_step = tl.num_programs(1) if WITH_SCALE else 1
+        # lanes it was tuned with.  ``split_groups`` names that coupling; it is
+        # a local constexpr derived from an argument, so it adds no kernel
+        # parameter and no compile variant (same form as tiles_per_page).
+        split_groups: tl.constexpr = WITH_SCALE
+        group_start = lane_tile if split_groups else 0
+        group_step = tl.num_programs(1) if split_groups else 1
         for group in range(group_start, full, group_step):
             r0 = lo + group * GROUP_ROWS
             rows = r0 + rows_h
@@ -775,8 +841,8 @@ def _paged_score_group_910b(
                 # Bounded by the widest row of the group; narrower rows mask their
                 # store below, so the extra pages are loaded but never written.
                 row_tiles = tl.cdiv(tl.minimum(vmax, WIDTH), PAGE) * tiles_per_page
-                tile_start = 0 if WITH_SCALE else lane_tile
-                tile_step = 1 if WITH_SCALE else tl.num_programs(1)
+                tile_start = 0 if split_groups else lane_tile
+                tile_step = 1 if split_groups else tl.num_programs(1)
                 for tile in tl.range(
                     tile_start,
                     row_tiles,
@@ -806,6 +872,8 @@ def _paged_score_group_910b(
                             mask=live,
                             other=0.0,
                         ).to(tl.float32)
+                        # Clamp in the int domain: libdevice.relu is fp32/fp16
+                        # only, and relu(dot.to(fp32)) measured identical.
                         prod = (
                             tl.maximum(tl.dot(q0, kt, out_dtype=tl.int32), 0).to(
                                 tl.float32
@@ -980,7 +1048,8 @@ def _score(
         owners = _build_owners(q, table, starts)
     with_scale = q_scale is not None
     if use_group:
-        # One program per request (plus a page-lane split for small batches).
+        # One program per request; the extra lanes split groups for int8 and
+        # pages for small bf16 batches (``split_groups`` above).
         grid0 = min(programs, requests)
         grid = (grid0, max(1, programs // grid0))
         _paged_score_group_910b[grid](
@@ -1014,8 +1083,8 @@ def _score(
             BLOCK_H=block_h,
             GROUP_ROWS=group_rows,
             WITH_SCALE=with_scale,
-            STAGES=_SCORE_GROUP_STAGES if q.dtype == torch.int8 else _SCORE_STAGES,
-            UNROLL=_SCORE_GROUP_UNROLL if q.dtype == torch.int8 else _SCORE_UNROLL,
+            STAGES=_PACKED_STAGES if q.dtype == torch.int8 else _SCORE_STAGES,
+            UNROLL=_PACKED_UNROLL if q.dtype == torch.int8 else _SCORE_UNROLL,
             num_warps=_SCORE_NUM_WARPS,
         )
         return output
@@ -1052,11 +1121,9 @@ def _score(
         WITH_SCALE=with_scale,
         STAGES=_SCORE_STAGES,
         # Per-row keeps the measured wide-row unroll for int8 (UNROLL 4 -> 8 is
-        # +6% on long100k when this path serves a wide chunk); the packed tile
-        # uses _SCORE_GROUP_UNROLL above.
-        UNROLL=(
-            _SCORE_UNROLL_ROWS_WIDE if with_scale and width >= 8192 else _SCORE_UNROLL
-        ),
+        # +6% on long100k when this path serves a wide chunk); the int8 packed
+        # tile uses _PACKED_UNROLL above, bf16 packed uses _SCORE_UNROLL.
+        UNROLL=(_ROW_UNROLL_WIDE if with_scale and width >= 8192 else _SCORE_UNROLL),
         IDENTITY_OWNERS=identity_owners,
         num_warps=_SCORE_NUM_WARPS,
     )
