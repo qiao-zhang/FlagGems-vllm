@@ -1331,11 +1331,19 @@ def test_ascend_prefill_int8_dispatch_plan_is_shared(monkeypatch):
 
 @pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
-def test_ascend_prefill_int8_unaligned_chunk_routing(monkeypatch):
-    # 194-row chunks over 300-row requests: a chunk boundary lands inside a
-    # request and one chunk carries a request tail plus the next request's head,
-    # so the packed group, its tail body and the per-chunk row re-basing are all
-    # exercised.  A 1 MiB budget on a 1344-column batch gives exactly that.
+@pytest.mark.parametrize(
+    "contexts, chunk_rows",
+    [((1000, 1000), 256), ((1281, 1281), 195)],
+    ids=["chunk256", "chunk195"],
+)
+def test_ascend_prefill_int8_unaligned_chunk_routing(monkeypatch, contexts, chunk_rows):
+    # Two 300-row int8 requests, a 1 MiB logits budget.  The chunk size is
+    # budget / (logits width * 4) where the width is round_up(max_seq_len, 64):
+    # 1000 columns -> 1024 wide -> 256 rows per chunk (aligned), 1281 columns ->
+    # 1344 wide -> 195 rows (not a multiple of 64, and the last chunk is 15
+    # rows).  Both leave a chunk boundary inside a request and one chunk that
+    # carries a request tail plus the next request's head, and 256 also covers
+    # a chunk that is exactly one request's remaining rows.
     import importlib
 
     mod = importlib.import_module(
@@ -1344,21 +1352,38 @@ def test_ascend_prefill_int8_unaligned_chunk_routing(monkeypatch):
     plans = []
     original_plan = mod._would_group
 
-    def spy(*a, **k):
+    def plan_spy(*a, **k):
         packed = original_plan(*a, **k)
         plans.append(packed)
         return packed
 
-    monkeypatch.setattr(mod, "_would_group", spy)
+    chunks = []
+    original_score = mod._score
+
+    def score_spy(*a, **k):
+        out = k.get("output", a[5])
+        chunks.append((int(k.get("offset", 0)), int(out.shape[0])))
+        return original_score(*a, **k)
+
+    monkeypatch.setattr(mod, "_would_group", plan_spy)
+    monkeypatch.setattr(mod, "_score", score_spy)
     monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "1")
-    args, capacity = ascend_make_inputs([1000, 1000], dql=300, int8=True, seed=97)
+    args, capacity = ascend_make_inputs(list(contexts), dql=300, int8=True, seed=97)
     assert op(*args) is None
-    assert len(plans) > 1, "expected several chunks"
+
+    # The recorded geometry is the contract: contiguous chunks of chunk_rows
+    # that cover every row exactly once.
+    assert [c[0] for c in chunks] == [
+        sum(c[1] for c in chunks[:i]) for i in range(len(chunks))
+    ], chunks
+    assert sum(c[1] for c in chunks) == args[0].shape[0] and len(chunks) > 1
+    assert chunks[0][1] == chunk_rows, chunks
     assert any(plans), "no chunk took the packed int8 tile"
+    if chunk_rows % 64:
+        assert not all(plans), "the short tail chunk should take the per-row kernel"
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
-    # Same batch, one chunk: the chunked result must agree (the 300-row
-    # requests leave 44-row tails and the boundaries land inside each request).
+    # Same batch, one chunk: the chunked result must agree.
     monkeypatch.delenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB")
     single = list(args)
     single[8] = torch.empty_like(args[8]).fill_(-1)
