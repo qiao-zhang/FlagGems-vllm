@@ -203,6 +203,13 @@ _SCORE_UNROLL = 4
 # 0.721 vs 0.713, but compact (1025 columns) drops 0.963 -> 0.832 and
 # first_chunk (4096 columns, 16k rows) 0.871 -> 0.802.  Use 8 only from 8k up.
 _SCORE_UNROLL_ROWS_WIDE = 8
+# Exact int8 packed tile: 64 rows per page tile with the groups (not the pages)
+# split across the program lanes.  budget_exact measures 1.09x the CANN baseline
+# here against 0.72x for the per-row kernel; G=32 gives 1.05, and stages/unroll
+# 1/4 is the best of (1,4)/(1,8)/(2,4)/(2,1).
+_INT8_GROUP_ROWS = 64
+_SCORE_GROUP_STAGES = 1
+_SCORE_GROUP_UNROLL = 4
 _SCORE_NUM_WARPS = 4
 _SCORE_WAVES = 2
 _SCORE_MAX_PROGRAMS = 40
@@ -403,7 +410,10 @@ def _get_logits(rows, width, device, slack, slot=0):
     """
     if not _LOGITS_CACHE_OK:
         return torch.empty(rows * width + slack, device=device, dtype=torch.float32)
-    bucket = 1 << max(0, (rows - 1).bit_length())
+    # Row bucket at the scratch granularity (64) instead of the next power of
+    # two: long100k's 4510-row chunk used to round to 8192 and allocate 930 MiB
+    # of logits for 537 MiB of real data.
+    bucket = _scratch_rows(rows)
     stream = _stream_key()
     key = (stream, device, bucket, width, slot)
     need = rows * width + slack
@@ -470,17 +480,33 @@ def _group_rows_for(max_query_len) -> int:
 
 
 def _would_group(
-    q, cache, table, width, rows, max_query_len, identity_owners, group_rows=16
+    q,
+    cache,
+    table,
+    width,
+    rows,
+    max_query_len,
+    identity_owners,
+    group_rows=16,
+    requests=None,
 ):
-    """Whether the packed group kernel can serve a chunk that starts at 0.
+    """The one dispatch plan for a chunk that starts at 0.
 
-    Kept in one place: the grouped kernel never reads ``owners``, so the
-    caller uses the same predicate to skip building them.
+    Both the operator (to decide whether the owners buffer can be skipped) and
+    ``_score`` (to pick the packed tile or the per-row kernel) call this, so the
+    two decisions cannot drift apart.  Besides the dtype/shape gates it encodes
+    the mixed-short-request rule: a batch with at least eight requests that
+    averages fewer than four packed tiles per request is mostly request tails,
+    where the packed tile only adds per-tile setup (compact measures 0.94 with
+    the per-row kernel against 0.80 packed).
     """
+    if requests is None:
+        requests = 1
+    if requests >= 8 and q.shape[0] // max(1, requests) < 4 * group_rows:
+        return False
     return (
         _SCORE_GROUP_OK
         and not identity_owners
-        and q.dtype == torch.bfloat16
         and q.shape[1] == 4
         and _score_block_n(q, cache, table, width) >= 128
         and rows >= group_rows
@@ -644,6 +670,8 @@ def _paged_score_group_910b(
     Starts,
     Visible,
     Out,
+    QS,
+    KS,
     NUM_REQUESTS,
     OFFSET,
     SQ0: tl.constexpr,
@@ -656,6 +684,9 @@ def _paged_score_group_910b(
     ST1: tl.constexpr,
     SO0: tl.constexpr,
     SO1: tl.constexpr,
+    SQS0: tl.constexpr,
+    SKS0: tl.constexpr,
+    SKS1: tl.constexpr,
     START_STRIDE: tl.constexpr,
     HEADS: tl.constexpr,
     PAGE: tl.constexpr,
@@ -666,6 +697,7 @@ def _paged_score_group_910b(
     BLOCK_N: tl.constexpr,
     BLOCK_H: tl.constexpr,
     GROUP_ROWS: tl.constexpr,
+    WITH_SCALE: tl.constexpr,
     STAGES: tl.constexpr,
     UNROLL: tl.constexpr,
 ):
@@ -702,7 +734,14 @@ def _paged_score_group_910b(
         lo = tl.maximum(tl.maximum(start, OFFSET) - OFFSET, 0)
         hi = tl.minimum(end, OFFSET + ROWS) - OFFSET
         full = (hi - lo) // GROUP_ROWS
-        for group in range(0, full):
+        # int8 splits the *groups* across the program lanes and runs the pages
+        # serially: with one request the page split makes every lane walk all
+        # groups (and reload their q tiles), which measured 26-57 ms where the
+        # group split runs the same page tiles in 4.4 ms.  bf16 keeps the page
+        # lanes it was tuned with.
+        group_start = lane_tile if WITH_SCALE else 0
+        group_step = tl.num_programs(1) if WITH_SCALE else 1
+        for group in range(group_start, full, group_step):
             r0 = lo + group * GROUP_ROWS
             rows = r0 + rows_h
             packed = rows + OFFSET
@@ -715,13 +754,20 @@ def _paged_score_group_910b(
                 q1 = tl.load(Q + packed[:, None] * SQ0 + 1 * SQ1 + dims[None, :] * SQ2)
                 q2 = tl.load(Q + packed[:, None] * SQ0 + 2 * SQ1 + dims[None, :] * SQ2)
                 q3 = tl.load(Q + packed[:, None] * SQ0 + 3 * SQ1 + dims[None, :] * SQ2)
+                if WITH_SCALE:
+                    qs0 = tl.load(QS + packed * SQS0 + 0).to(tl.float32)
+                    qs1 = tl.load(QS + packed * SQS0 + 1).to(tl.float32)
+                    qs2 = tl.load(QS + packed * SQS0 + 2).to(tl.float32)
+                    qs3 = tl.load(QS + packed * SQS0 + 3).to(tl.float32)
                 # Bounded by the widest row of the group; narrower rows mask their
                 # store below, so the extra pages are loaded but never written.
                 row_tiles = tl.cdiv(tl.minimum(vmax, WIDTH), PAGE) * tiles_per_page
+                tile_start = 0 if WITH_SCALE else lane_tile
+                tile_step = 1 if WITH_SCALE else tl.num_programs(1)
                 for tile in tl.range(
-                    lane_tile,
+                    tile_start,
                     row_tiles,
-                    tl.num_programs(1),
+                    tile_step,
                     num_stages=STAGES,
                     loop_unroll_factor=UNROLL,
                 ):
@@ -741,10 +787,42 @@ def _paged_score_group_910b(
                     )
                     keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
                     kt = tl.trans(keys)
-                    prod = _relu_dot(q0, kt)
-                    prod += _relu_dot(q1, kt)
-                    prod += _relu_dot(q2, kt)
-                    prod += _relu_dot(q3, kt)
+                    if WITH_SCALE:
+                        ks = tl.load(
+                            KS + safe_physical * SKS0 + offs_p * SKS1,
+                            mask=live,
+                            other=0.0,
+                        ).to(tl.float32)
+                        prod = (
+                            tl.maximum(tl.dot(q0, kt, out_dtype=tl.int32), 0).to(
+                                tl.float32
+                            )
+                            * qs0[:, None]
+                        )
+                        prod += (
+                            tl.maximum(tl.dot(q1, kt, out_dtype=tl.int32), 0).to(
+                                tl.float32
+                            )
+                            * qs1[:, None]
+                        )
+                        prod += (
+                            tl.maximum(tl.dot(q2, kt, out_dtype=tl.int32), 0).to(
+                                tl.float32
+                            )
+                            * qs2[:, None]
+                        )
+                        prod += (
+                            tl.maximum(tl.dot(q3, kt, out_dtype=tl.int32), 0).to(
+                                tl.float32
+                            )
+                            * qs3[:, None]
+                        )
+                        prod = prod * ks[None, :]
+                    else:
+                        prod = _relu_dot(q0, kt)
+                        prod += _relu_dot(q1, kt)
+                        prod += _relu_dot(q2, kt)
+                        prod += _relu_dot(q3, kt)
                     tl.store(
                         Out + rows[:, None] * SO0 + columns[None, :] * SO1,
                         prod,
@@ -760,6 +838,10 @@ def _paged_score_group_910b(
                     mask=heads[:, None] < HEADS,
                     other=0,
                 )
+                if WITH_SCALE:
+                    qsv = tl.load(
+                        QS + prow * SQS0 + heads, mask=heads < HEADS, other=0.0
+                    ).to(tl.float32)
                 row_tiles = tl.cdiv(tl.minimum(visible, WIDTH), PAGE) * tiles_per_page
                 for tile in tl.range(
                     lane_tile,
@@ -783,8 +865,19 @@ def _paged_score_group_910b(
                         order=(1, 0),
                     )
                     keys = tl.load(key_ptr, boundary_check=(0,), padding_option="zero")
-                    prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
-                    score = tl.sum(libdevice.relu(prod), axis=0)
+                    if WITH_SCALE:
+                        ks = tl.load(
+                            KS + safe_physical * SKS0 + offs_p * SKS1,
+                            mask=live,
+                            other=0.0,
+                        ).to(tl.float32)
+                        prod = tl.maximum(
+                            tl.dot(query, tl.trans(keys), out_dtype=tl.int32), 0
+                        ).to(tl.float32)
+                        score = tl.sum(prod * qsv[:, None], axis=0) * ks
+                    else:
+                        prod = tl.dot(query, tl.trans(keys), out_dtype=tl.float32)
+                        score = tl.sum(libdevice.relu(prod), axis=0)
                     tl.store(Out + row * SO0 + columns * SO1, score, mask=live)
 
 
@@ -859,18 +952,19 @@ def _score(
     # kernel has the packed tile; everything else keeps the per-row kernel.
     requests = table.shape[0]
     group_rows = _group_rows_for(max_query_len)
+    if q.dtype == torch.int8:
+        group_rows = _INT8_GROUP_ROWS
     use_group = _would_group(
-        q, cache, table, width, rows, max_query_len, identity_owners, group_rows
+        q,
+        cache,
+        table,
+        width,
+        rows,
+        max_query_len,
+        identity_owners,
+        group_rows,
+        requests=starts.shape[0] - 1,
     )
-    request_count = starts.shape[0] - 1
-    if request_count >= 8 and q.shape[0] // max(1, request_count) < 4 * group_rows:
-        # Many short requests: most rows are request tails, where a packed
-        # tile only adds per-tile setup while leaving most of the cube idle.
-        # The per-row kernel (one page per tile, one dot per head) is faster
-        # for that mix — compact is 1.7x its CANN baseline with the packed
-        # tile and 0.93x with the per-row one (msprof).  Small batches keep
-        # the packed tile: there the per-request grid still fills the cores.
-        use_group = False
     if not use_group and not identity_owners and owners is None:
         owners = _build_owners(q, table, starts)
     with_scale = q_scale is not None
@@ -885,6 +979,8 @@ def _score(
             starts,
             visible,
             output,
+            q_scale if with_scale else q,
+            k_scale if with_scale else q,
             requests,
             offset,
             *q.stride(),
@@ -893,6 +989,9 @@ def _score(
             cache.stride(3),
             *table.stride(),
             *output.stride(),
+            q_scale.stride(0) if with_scale else 0,
+            k_scale.stride(0) if with_scale else 0,
+            k_scale.stride(1) if with_scale else 0,
             START_STRIDE=starts.stride(0),
             HEADS=q.shape[1],
             PAGE=cache.shape[1],
@@ -903,7 +1002,8 @@ def _score(
             BLOCK_N=block_n,
             BLOCK_H=block_h,
             GROUP_ROWS=group_rows,
-            STAGES=_SCORE_STAGES,
+            WITH_SCALE=with_scale,
+            STAGES=_SCORE_GROUP_STAGES if q.dtype == torch.int8 else _SCORE_STAGES,
             UNROLL=_SCORE_UNROLL,
             num_warps=_SCORE_NUM_WARPS,
         )
@@ -940,9 +1040,7 @@ def _score(
         BLOCK_H=block_h,
         WITH_SCALE=with_scale,
         STAGES=_SCORE_STAGES,
-        UNROLL=(
-            _SCORE_UNROLL_ROWS_WIDE if with_scale and width >= 8192 else _SCORE_UNROLL
-        ),
+        UNROLL=_SCORE_GROUP_UNROLL if q.dtype == torch.int8 else _SCORE_UNROLL,
         IDENTITY_OWNERS=identity_owners,
         num_warps=_SCORE_NUM_WARPS,
     )
@@ -1152,6 +1250,7 @@ def qsa_select_paged_prefill(
             max_query_len,
             identity_owners,
             _group_rows_for(max_query_len),
+            requests=page_table.shape[0],
         )
         owners = (
             None

@@ -1262,6 +1262,55 @@ def test_ascend_prefill_radix_topk_workspace(monkeypatch):
 
 @pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_dispatch_plan_is_shared(monkeypatch):
+    # One owner decision for both stages: a single chunk of many short requests
+    # must build owners in the operator (which used to think the packed tile
+    # would run) and hand them to _score, whose own rule picks the per-row path.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    builds = []
+    original_build = mod._build_owners
+
+    def counting(*a, **k):
+        builds.append(1)
+        return original_build(*a, **k)
+
+    owners_seen = []
+    original_score = mod._score
+
+    def spy(*a, **k):
+        owners_seen.append(k.get("owners") is not None)
+        return original_score(*a, **k)
+
+    monkeypatch.setattr(mod, "_build_owners", counting)
+    monkeypatch.setattr(mod, "_score", spy)
+    args, capacity = ascend_make_inputs([1024] * 16, dql=80, seed=91)
+    assert op(*args) is None
+    assert len(builds) == 1, "owners must be built exactly once"
+    assert owners_seen and all(owners_seen), "_score had to rebuild owners"
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_logits_bucket_is_linear():
+    # Row buckets advance by the scratch granularity, not to the next power of
+    # two: long100k's 4510-row chunk used to round to 8192 (930 MiB of logits).
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    assert mod._scratch_rows(4510) == 4544
+    buf = mod._get_logits(4510, 2, torch.device(_ASCEND_DEVICE), 0)
+    assert buf.numel() == mod._scratch_rows(4510) * 2
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize("int8", [False, True], ids=["bf16", "int8"])
 def test_ascend_prefill_pipeline_matches_serial(monkeypatch, int8):
     # The two-stream chunk pipeline rotates two logits slots and two scratch
