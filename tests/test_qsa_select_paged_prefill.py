@@ -1327,6 +1327,7 @@ def test_ascend_prefill_int8_packed_lanes_exceed_groups(monkeypatch, dql):
     monkeypatch.setattr(mod, "_would_group", spy)
     args, capacity = ascend_make_inputs([1024], dql=dql, int8=True, seed=101)
     assert op(*args) is None
+    assert mod._SCORE_MAX_PROGRAMS == 40  # the 40 lanes the case describes
     assert plans and all(plans), plans  # operator + _score both say packed
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
@@ -1392,6 +1393,22 @@ def test_ascend_prefill_skewed_batch_routes_per_row(monkeypatch):
     assert op(*args) is None
     assert plans and not any(plans), plans
     assert len(builds) == 1, builds
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+@pytest.mark.parametrize(
+    "dqls", [[300, 0, 300], [300, 0, 100]], ids=["packed", "per_row"]
+)
+def test_ascend_prefill_zero_length_request(dqls):
+    # query_start_loc may repeat (an empty request).  Inside a chunk that gives
+    # 0 < lo == hi < ROWS: it must write nothing and must not leak the next
+    # request's rows into the selection.  The 600-row mix takes the packed tile;
+    # the 400-row mix goes per-row, which also checks that owners map an empty
+    # request without skipping or duplicating the next one's rows.
+    args, capacity = ascend_make_inputs([1024] * 3, dqls=dqls, int8=True, seed=109)
+    assert op(*args) is None
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 
@@ -1524,6 +1541,7 @@ def test_ascend_prefill_logits_bucket_is_linear():
 
 
 @pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not _IS_ASCEND, reason="imports the Ascend implementation")
 def test_ascend_prefill_logits_cache_stats(monkeypatch):
     # Counters must distinguish a hit, an allocation, a trim with a victim, and
     # an entry too large for the budget (which is never cached and has nothing
@@ -2042,6 +2060,7 @@ def test_ascend_prefill_int8_extreme_scales():
 
 
 @pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not _IS_ASCEND, reason="imports the Ascend implementation")
 def test_ascend_prefill_skew_guard_boundaries(monkeypatch):
     # The short-request fallback fires only for a *skewed* batch: requests >= 8,
     # avg < 4*group_rows, and max_query_len > 8*avg.  Check the strict edges on
