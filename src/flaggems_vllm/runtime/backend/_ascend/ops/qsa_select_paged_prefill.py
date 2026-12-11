@@ -479,6 +479,19 @@ def _group_rows_for(max_query_len) -> int:
     return group_rows
 
 
+def _group_rows_for_dtype(dtype, max_query_len):
+    """Rows per packed tile for this dtype.
+
+    int8 is fixed at one 64-row tile (four rows x four heads fills the cube
+    fragment and the group lanes amortise the k_scale load); bf16 follows the
+    request length.  Both the operator's owners decision and ``_score`` call
+    this, so the tile size cannot differ between the two stages.
+    """
+    if dtype == torch.int8:
+        return _INT8_GROUP_ROWS
+    return _group_rows_for(max_query_len)
+
+
 def _would_group(
     q,
     cache,
@@ -951,9 +964,7 @@ def _score(
     # can serve _SCORE_GROUP_ROWS rows at once.  Only the page-aligned 4-head
     # kernel has the packed tile; everything else keeps the per-row kernel.
     requests = table.shape[0]
-    group_rows = _group_rows_for(max_query_len)
-    if q.dtype == torch.int8:
-        group_rows = _INT8_GROUP_ROWS
+    group_rows = _group_rows_for_dtype(q.dtype, max_query_len)
     use_group = _would_group(
         q,
         cache,
@@ -1004,7 +1015,7 @@ def _score(
             GROUP_ROWS=group_rows,
             WITH_SCALE=with_scale,
             STAGES=_SCORE_GROUP_STAGES if q.dtype == torch.int8 else _SCORE_STAGES,
-            UNROLL=_SCORE_UNROLL,
+            UNROLL=_SCORE_GROUP_UNROLL if q.dtype == torch.int8 else _SCORE_UNROLL,
             num_warps=_SCORE_NUM_WARPS,
         )
         return output
@@ -1040,7 +1051,12 @@ def _score(
         BLOCK_H=block_h,
         WITH_SCALE=with_scale,
         STAGES=_SCORE_STAGES,
-        UNROLL=_SCORE_GROUP_UNROLL if q.dtype == torch.int8 else _SCORE_UNROLL,
+        # Per-row keeps the measured wide-row unroll for int8 (UNROLL 4 -> 8 is
+        # +6% on long100k when this path serves a wide chunk); the packed tile
+        # uses _SCORE_GROUP_UNROLL above.
+        UNROLL=(
+            _SCORE_UNROLL_ROWS_WIDE if with_scale and width >= 8192 else _SCORE_UNROLL
+        ),
         IDENTITY_OWNERS=identity_owners,
         num_warps=_SCORE_NUM_WARPS,
     )
@@ -1249,7 +1265,7 @@ def qsa_select_paged_prefill(
             rows,
             max_query_len,
             identity_owners,
-            _group_rows_for(max_query_len),
+            _group_rows_for_dtype(q.dtype, max_query_len),
             requests=page_table.shape[0],
         )
         owners = (

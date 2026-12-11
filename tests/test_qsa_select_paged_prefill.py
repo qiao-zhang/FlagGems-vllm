@@ -1296,6 +1296,81 @@ def test_ascend_prefill_dispatch_plan_is_shared(monkeypatch):
 
 @pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_int8_dispatch_plan_is_shared(monkeypatch):
+    # int8 tile size is dtype-fixed (64 rows), so the operator and _score must
+    # take it from the same helper: 2 requests x 32 rows is one short chunk the
+    # operator used to believe would pack (32-row tile) while _score re-chose
+    # the per-row kernel, leaving the owners build to the inner stage.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    builds = []
+    original_build = mod._build_owners
+
+    def counting(*a, **k):
+        builds.append(1)
+        return original_build(*a, **k)
+
+    owners_seen = []
+    original_score = mod._score
+
+    def spy(*a, **k):
+        owners_seen.append(k.get("owners") is not None)
+        return original_score(*a, **k)
+
+    monkeypatch.setattr(mod, "_build_owners", counting)
+    monkeypatch.setattr(mod, "_score", spy)
+    args, capacity = ascend_make_inputs([1024, 1024], dql=32, int8=True, seed=93)
+    assert op(*args) is None
+    assert len(builds) == 1, "owners must be built exactly once"
+    assert owners_seen and all(owners_seen), "_score had to rebuild owners"
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
+def test_ascend_prefill_int8_unaligned_chunk_routing(monkeypatch):
+    # 194-row chunks over 300-row requests: a chunk boundary lands inside a
+    # request and one chunk carries a request tail plus the next request's head,
+    # so the packed group, its tail body and the per-chunk row re-basing are all
+    # exercised.  A 1 MiB budget on a 1344-column batch gives exactly that.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    plans = []
+    original_plan = mod._would_group
+
+    def spy(*a, **k):
+        packed = original_plan(*a, **k)
+        plans.append(packed)
+        return packed
+
+    monkeypatch.setattr(mod, "_would_group", spy)
+    monkeypatch.setenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB", "1")
+    args, capacity = ascend_make_inputs([1000, 1000], dql=300, int8=True, seed=97)
+    assert op(*args) is None
+    assert len(plans) > 1, "expected several chunks"
+    assert any(plans), "no chunk took the packed int8 tile"
+    assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
+
+    # Same batch, one chunk: the chunked result must agree (the 300-row
+    # requests leave 44-row tails and the boundaries land inside each request).
+    monkeypatch.delenv("VLLM_SPARSE_INDEXER_MAX_LOGITS_MB")
+    single = list(args)
+    single[8] = torch.empty_like(args[8]).fill_(-1)
+    assert op(*single) is None
+    assert_ascend_selection(
+        ascend_reference_scores(tuple(single), capacity), single[4], single[8]
+    )
+    assert torch.equal(single[8], args[8])
+
+
+@pytest.mark.qsa_select_paged_prefill
+@pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_logits_bucket_is_linear():
     # Row buckets advance by the scratch granularity, not to the next power of
     # two: long100k's 4510-row chunk used to round to 8192 (930 MiB of logits).
@@ -1544,9 +1619,9 @@ def test_ascend_prefill_int8(contexts, dql):
 @pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 def test_ascend_prefill_int8_grouped_chunks(monkeypatch):
-    # Long int8 requests use the grouped tile, which reads the pre-scaled q by
-    # packed (absolute) row: a chunked call must scale its own slice, or every
-    # chunk past the first scores garbage rows.
+    # Long int8 requests use the packed tile, which addresses q by packed
+    # (absolute) row: a chunked call must re-base every per-chunk view, or the
+    # chunks past the first read the wrong rows.
     args, capacity = ascend_make_inputs([1024] * 8, dql=1024, int8=True, seed=71)
     assert op(*args) is None
     expected = args[8].clone()
