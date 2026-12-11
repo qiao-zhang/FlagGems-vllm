@@ -419,6 +419,10 @@ def test_persistent_topk_data_distributions(lengths_list, dist):
 
 
 @pytest.mark.persistent_topk
+@pytest.mark.skipif(
+    vendor_name != "ascend",
+    reason="Ascend radix batching regression (imports the Ascend implementation)",
+)
 @pytest.mark.parametrize("next_n", [1, 3, 4])
 @torch.inference_mode()
 def test_persistent_topk_mtp_batches_keep_row_phase(monkeypatch, next_n):

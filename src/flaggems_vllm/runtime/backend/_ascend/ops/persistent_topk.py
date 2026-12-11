@@ -485,9 +485,7 @@ def _segmerge_probe() -> bool:
         usable = False
         if HAS_TLE_PTK:
             try:  # pragma: no cover - depends on the installed FlagTree build
-                from triton.experimental.tle.language.dsa.ascend.custom_ops import (
-                    SORT_IMPL_S4096_K129_512,
-                )  # noqa: F401
+                import triton.experimental.tle.language.dsa.ascend.custom_ops  # noqa: F401
 
                 usable = True
             except Exception:
@@ -1472,10 +1470,13 @@ def persistent_topk(
     # FLAGGEMS_ASCEND_PTK_PATH = auto (default) | segmerge | radix
     route_mode = os.environ.get(_SEGMERGE_ENV, "auto").lower()
     # --- route `segmerge_persistent`: persistent segment sort + fan-in merge ---
-    # k > _SEGMERGE_K is excluded on purpose: both persistent segmerge routes
-    # lose proposals for k >= 1024 (short counts, k = 2048 also faults the
-    # merge kernel), while the radix route is exact.  The restriction is a
-    # guard, not the fix: see docs/qsa_guide/known-issues/.
+    # TEMPORARILY DISABLED for k > 512.  Both persistent segmerge routes lose
+    # proposals at k >= 1024 (the index count comes up short - 1..6% of entries
+    # stay -1 and vary run to run - so the merged set is not the true top-k) and
+    # k = 2048 can also fault `_psegmerge_merge_final` with "VEC instruction
+    # parameter is invalid"; the radix route is exact for every k.  This is a
+    # guard, not the fix.  Defect record:
+    # docs/qsa_guide/known-issues/persistent_topk_k_gt_512.md.
     if (
         route_mode != "radix"
         and k <= _SEGMERGE_K
@@ -1499,6 +1500,9 @@ def persistent_topk(
                 stacklevel=2,
             )
     # --- route `segmerge_persistent_half`: k > 1024, half a segment per sort task ---
+    # Unreachable while the k <= _SEGMERGE_K guard above stands (the route only
+    # serves 512 < k <= _PSEGMERGE_SORT_MAX_K and shares the defect of the
+    # full-segment route); kept so one fix can turn both back on together.
     if (
         route_mode != "radix"
         and k <= _SEGMERGE_K  # same guard: this route is broken for k > 512

@@ -15,6 +15,7 @@
 """Correctness tests and shared inference fixtures for QSA paged prefill."""
 
 import math
+import warnings
 from importlib import import_module
 from unittest.mock import patch
 
@@ -1281,12 +1282,33 @@ def test_ascend_prefill_pipeline_matches_serial(monkeypatch, int8):
     assert op(*args) is None
     serial = out.clone()
 
+    streams = []
+    shared_topk = mod._chunk_topk
+
+    def recording(*a, **k):
+        streams.append(torch.npu.current_stream().stream_id)
+        return shared_topk(*a, **k)
+
+    monkeypatch.setattr(mod, "_chunk_topk", recording)
     monkeypatch.setattr(mod, "_PIPE_ENABLED", True)
     out.fill_(-1)
-    assert op(*args) is None
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert op(*args) is None
 
+    # A raising pipeline falls back to the serial loop and still returns the
+    # right answer: assert the path itself ran (no fallback warning, one top-k
+    # launch per chunk, and at least one launch on the pipeline side stream).
+    assert not [
+        w for w in caught if "chunk pipeline failed" in str(w.message)
+    ], "chunk pipeline fell back to the serial loop"
     assert torch.equal(out, serial), "pipeline and serial chunks disagree"
     assert (out >= 0).sum(dim=1).eq(_ASCEND_BLOCK_TOPK).all()
+    chunks = (4096 + 255) // 256  # rows / chunk_rows at a 1 MiB logits budget
+    assert len(streams) == chunks, f"{len(streams)} top-k launches for {chunks} chunks"
+    assert any(
+        sid != torch.npu.current_stream().stream_id for sid in streams
+    ), "top-k never ran on the pipeline side stream"
 
 
 @pytest.mark.qsa_select_paged_prefill
@@ -1658,7 +1680,7 @@ def test_ascend_prefill_int8_exact_dot_cancellation():
     # Eight long requests keep the packed (grouped) score tile in play, which
     # is exactly the path a pre-dequantised fp16 variant would use.
     args, capacity = ascend_make_inputs([1025] * 8, dql=300, int8=True, seed=63)
-    q, k_cache, table, visible = args[0], args[1], args[2], args[4]
+    q, k_cache, table = args[0], args[1], args[2]
     q_scale, k_scale = args[10], args[11]
     page_size = k_cache.shape[1]
 

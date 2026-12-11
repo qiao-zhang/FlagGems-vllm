@@ -940,7 +940,9 @@ def _score(
         BLOCK_H=block_h,
         WITH_SCALE=with_scale,
         STAGES=_SCORE_STAGES,
-        UNROLL=_SCORE_UNROLL_ROWS_WIDE if width >= 8192 else _SCORE_UNROLL,
+        UNROLL=(
+            _SCORE_UNROLL_ROWS_WIDE if with_scale and width >= 8192 else _SCORE_UNROLL
+        ),
         IDENTITY_OWNERS=identity_owners,
         num_warps=_SCORE_NUM_WARPS,
     )
