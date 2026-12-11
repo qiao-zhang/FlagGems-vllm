@@ -1399,16 +1399,34 @@ def test_ascend_prefill_skewed_batch_routes_per_row(monkeypatch):
 @pytest.mark.qsa_select_paged_prefill
 @pytest.mark.skipif(not (_HAS_DEVICE and _IS_ASCEND), reason="Ascend NPU required")
 @pytest.mark.parametrize(
-    "dqls", [[300, 0, 300], [300, 0, 100]], ids=["packed", "per_row"]
+    "dqls, packed",
+    [([300, 0, 300], True), ([300, 0, 100], False)],
+    ids=["packed", "per_row"],
 )
-def test_ascend_prefill_zero_length_request(dqls):
+def test_ascend_prefill_zero_length_request(monkeypatch, dqls, packed):
     # query_start_loc may repeat (an empty request).  Inside a chunk that gives
     # 0 < lo == hi < ROWS: it must write nothing and must not leak the next
     # request's rows into the selection.  The 600-row mix takes the packed tile;
     # the 400-row mix goes per-row, which also checks that owners map an empty
-    # request without skipping or duplicating the next one's rows.
+    # request without skipping or duplicating the next one's rows.  The spy
+    # keeps each id honest if the routing thresholds ever move.
+    import importlib
+
+    mod = importlib.import_module(
+        "flaggems_vllm.runtime.backend._ascend.ops.qsa_select_paged_prefill"
+    )
+    plans = []
+    original_plan = mod._would_group
+
+    def spy(*a, **k):
+        route = original_plan(*a, **k)
+        plans.append(route)
+        return route
+
+    monkeypatch.setattr(mod, "_would_group", spy)
     args, capacity = ascend_make_inputs([1024] * 3, dqls=dqls, int8=True, seed=109)
     assert op(*args) is None
+    assert plans and all(route == packed for route in plans), plans
     assert_ascend_selection(ascend_reference_scores(args, capacity), args[4], args[8])
 
 

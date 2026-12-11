@@ -2103,6 +2103,8 @@ ops:
       FP32 scoring, block Top-K 512/1024/2048, and -1 padding for short rows.
       On Ascend 910B the same API supports BF16 and INT8 Q/K; INT8 additionally
       takes q_scale [rows,heads] and k_scale [pages,page_size,1] dequant scales.
+      Ascend contract: docs/qsa_guide/contract.md (visible precondition, tie
+      order, finite non-negative INT8 scales, exact INT32 dot pipeline).
       Direct-call Python API; does not expand group indices to original tokens.
   for:
   - vllm.models.qwen4_exp.nvidia.ops.qsa_indexer.qsa_select_paged_prefill

@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Paged QSA selection for Ascend: BF16/INT8 scores, group indices."""
+"""Paged QSA selection for Ascend: BF16/INT8 scores, group indices.
+
+Contract (visibility precondition, tie order, scales, exactness):
+``docs/qsa_guide/contract.md``.
+"""
 
 import os
 import threading
